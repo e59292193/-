@@ -957,8 +957,8 @@
       (settledInMonth.length
         ? '<div class="settled-mini">' + settledInMonth.slice(0, 5).map(function (d) {
             return '<div class="settled-mini-row">' + avatarHTML(d.customer, 'avatar-sm') +
-              '<span class="name">' + esc(d.customer) + '</span>' +
-              '<span class="date">' + S.dateCN(d.settleDate) + '结清</span>' +
+              '<span class="settled-main"><span class="name">' + esc(d.customer) + '</span>' +
+              '<span class="date">' + S.dateCN(d.settleDate) + '结清</span></span>' +
               '<span class="amt">' + S.fmtMoney(d.amount) + '</span>' +
             '</div>';
           }).join('') + '</div>' +
@@ -1879,7 +1879,7 @@
 
     var moduleCard = '<section class="card">' +
       '<div class="card-head"><div><h3 class="card-title">客户与供应商</h3><p class="card-desc">客户欠款、供应商货款，都能单独管理</p></div></div>' +
-      '<div class="backup-grid">' +
+      '<div class="backup-grid module-grid">' +
         '<button type="button" class="backup-btn" data-action="go-customers"><span class="backup-btn-ico blue">' + icon('users') + '</span><span class="backup-btn-text"><b>客户管理</b><small>' + S.customerProfiles(state, t).length + ' 位客户 · 欠款 ' + S.fmtMoney(S.debtSummary(state, t).total) + '</small></span></button>' +
         '<button type="button" class="backup-btn" data-action="go-suppliers"><span class="backup-btn-ico green">' + icon('box') + '</span><span class="backup-btn-text"><b>供应商与进货</b><small>' + S.supplierProfiles(state, t).length + ' 家 · 未付 ' + S.fmtMoney(S.payablesSummary(state, t).total) + '</small></span></button>' +
       '</div>' +

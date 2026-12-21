@@ -1029,8 +1029,12 @@ a { color: inherit; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .mini-sub {
-  font-size: 13px; color: var(--ink-3);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 13px; color: var(--ink-3); line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .mini-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 .mini-amt { font-family: var(--font-num); font-size: 16px; font-weight: 700; white-space: nowrap; }
@@ -1203,9 +1207,10 @@ a { color: inherit; }
   padding: 9px 6px; font-size: 14px;
 }
 .settled-mini-row + .settled-mini-row { border-top: 1px dashed var(--line-soft); }
-.settled-mini-row .name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.settled-mini-row .date { color: var(--ink-3); font-size: 12.5px; flex: none; }
-.settled-mini-row .amt { margin-left: auto; font-family: var(--font-num); font-weight: 700; white-space: nowrap; }
+.settled-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.settled-mini-row .name { font-weight: 700; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settled-mini-row .date { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settled-mini-row .amt { flex: none; margin-left: auto; font-family: var(--font-num); font-weight: 700; white-space: nowrap; }
 
 /* ==========================================================================
    送货记录
@@ -1563,9 +1568,10 @@ a { color: inherit; }
 .backup-btn-ico.blue { background: var(--blue-soft); color: #2C55A8; }
 .backup-btn-ico.gold { background: var(--gold-soft); color: #8A5A06; }
 .backup-btn-ico .ico { width: 19px; height: 19px; }
-.backup-btn-text { min-width: 0; }
-.backup-btn-text b { display: block; font-size: 14px; font-weight: 750; line-height: 1.35; color: var(--ink); white-space: nowrap; }
-.backup-btn-text small { display: block; font-size: 12px; color: var(--ink-3); margin-top: 1px; line-height: 1.35; white-space: nowrap; }
+.backup-btn-text { min-width: 0; flex: 1; }
+.backup-btn-text b { display: block; font-size: 14px; font-weight: 750; line-height: 1.35; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.backup-btn-text small { display: block; font-size: 12px; color: var(--ink-3); margin-top: 1px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.module-grid { grid-template-columns: minmax(0, 1fr); }
 .backup-note { font-size: 13px; color: var(--ink-3); line-height: 1.6; margin-top: 12px; }
 .backup-note b { color: var(--ink-2); font-weight: 700; }
 
@@ -2371,7 +2377,31 @@ button.kpi:active { transform: scale(.985); }
   .hero { min-height: 220px; }
   .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .kpi-label { font-size: 13px; }
-  .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .profile-hero { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .sheet { max-width: 560px; }
+}
+
+/* 中等宽度的平板 / 分屏：单列更多设置，避免卡片被挤窄 */
+@media (min-width: 900px) and (max-width: 1023px) {
+  .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 640–719：四列 KPI 太窄，改回 2×2 */
+@media (min-width: 640px) and (max-width: 719px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* iPad 横屏（1024–1279）：首页大卡片与 KPI 上下排，避免文字被插画压住、KPI 标题被截断 */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .dash-top { grid-template-columns: minmax(0, 1fr); }
+  .hero { min-height: 236px; }
+  .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpi { padding: 15px 15px 14px; }
+  .kpi-value { font-size: 25px; }
+}
+
+/* 有侧栏时，弹层与轻提示对齐主内容区居中 */
+@media (min-width: 1024px) {
+  .sheet-root { padding-left: var(--sidebar-w); }
+  .toast-root { padding-left: calc(var(--sidebar-w) + 14px); }
 }
