@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F7F3EC">
+  <meta name="description" content="给家里超市用的记账小工具：记每日收入、记送货、自动算欠款，图表看趋势。">
+  <title>我家超市账本</title>
+  <link rel="icon" type="image/svg+xml" href="assets/img/favicon.svg">
+  <link rel="stylesheet" href="assets/css/styles.css">
+</head>
+<body>
+
+  <!-- ======================= 图标雪碧图 ======================= -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.4 10.9 12 3.7l8.6 7.2"/><path d="M5.6 9.4V19a1.6 1.6 0 0 0 1.6 1.6h9.6a1.6 1.6 0 0 0 1.6-1.6V9.4"/><path d="M9.8 20.6v-5.9h4.4v5.9"/></symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M5.5 6.6h10.8a2.2 2.2 0 0 1 2.2 2.2v1"/><rect x="3.4" y="8.9" width="17.2" height="11.2" rx="3"/><path d="M16.1 14.5h1.6"/></symbol>
+    <symbol id="i-truck" viewBox="0 0 24 24"><path d="M2.8 6.4h10.8v10H2.8z"/><path d="M13.6 9.6h3.6l3.3 3.3v3.5h-6.9z"/><circle cx="7.1" cy="17.3" r="1.9"/><circle cx="16.8" cy="17.3" r="1.9"/><path d="M9 17.3h5.9"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.9"/><path d="M8.5 8.1 12 12.3l3.5-4.2"/><path d="M12 12.3v5.2"/><path d="M8.7 12.9h6.6M8.7 15.2h6.6"/></symbol>
+    <symbol id="i-coins" viewBox="0 0 24 24"><ellipse cx="12" cy="6.8" rx="6.6" ry="2.9"/><path d="M5.4 6.8v3.9c0 1.6 3 2.9 6.6 2.9s6.6-1.3 6.6-2.9V6.8"/><path d="M5.4 10.7v3.9c0 1.6 3 2.9 6.6 2.9s6.6-1.3 6.6-2.9v-3.9"/><path d="M5.4 14.6v2.2c0 1.6 3 2.9 6.6 2.9s6.6-1.3 6.6-2.9v-2.2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h8.8M17.2 7H20M4 17h2.8M11.2 17H20M4 12h3.8M12.2 12H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/><circle cx="10" cy="12" r="2.2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.2v13.6M5.2 12h13.6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.2 6.2 17.8 17.8M17.8 6.2 6.2 17.8"/></symbol>
+    <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 5.5 6.5 6.5L9 18.5"/></symbol>
+    <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 5.5 8.5 12 15 18.5"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m5.5 9 6.5 6.5L18.5 9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.6 4.4 4.4L19 7.6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5.2" width="17" height="15.3" rx="3"/><path d="M8 3.2v4M16 3.2v4M3.5 10.2h17"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.6"/><path d="m15.9 15.9 4.4 4.4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.6h5V7M6.6 7l.9 12.4h9l.9-12.4M10.2 10.8v5.2M13.8 10.8v5.2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11.2m0 0 4-4m-4 4-4-4M4.5 19.5h15"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4.3m0 0 4 4m-4-4-4 4M4.5 19.5h15"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.6 3.5h6.8l4.6 4.6v11.4a1.5 1.5 0 0 1-1.5 1.5H6.6a1.5 1.5 0 0 1-1.5-1.5V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M13.2 3.6V8.2h4.6"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.8v14.4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 5.8v5.6c0 4.3-2.9 7.7-7 9.2-4.1-1.5-7-4.9-7-9.2V5.8L12 3.2Z"/><path d="m8.8 12.1 2.3 2.3 4.2-4.4"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M9.5 9.3a2.6 2.6 0 1 1 4 2.2c-.9.6-1.5 1.1-1.5 2.2"/><circle cx="12" cy="16.9" r=".95" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5.2 4.3 9.4l4.2 4.2"/><path d="M4.6 9.4h9a5.6 5.6 0 0 1 0 11.2h-3.8"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4.2 19.8 4.3-.9L19.6 7.8a1.9 1.9 0 0 0 0-2.7l-.7-.7a1.9 1.9 0 0 0-2.7 0L5.1 15.5l-.9 4.3Z"/><path d="m13.9 6.8 3.3 3.3"/></symbol>
+    <symbol id="i-shop" viewBox="0 0 24 24"><path d="M4.2 9.6 5.6 4.5h12.8l1.4 5.1"/><path d="M4.2 9.6h15.6v.8a2.6 2.6 0 0 1-5.2 0 2.6 2.6 0 0 1-5.2 0 2.6 2.6 0 0 1-5.2 0v-.8Z"/><path d="M5.6 13.2V19a1 1 0 0 0 1 1h10.8a1 1 0 0 0 1-1v-5.8"/><path d="M9.8 20v-4.4h4.4V20"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4.5 12h15m0 0-5.2-5.2M19.5 12l-5.2 5.2"/></symbol>
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="M4 16.5 9.3 11l3.6 3.6L20 7.4"/><path d="M15.2 7.4H20v4.8"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 7.4V12l3.1 2"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 11v5.4"/><circle cx="12" cy="7.9" r=".95" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><rect x="5" y="4.6" width="14" height="16" rx="3"/><path d="M9 3.2h6v3H9z"/><path d="M8.8 11h6.4M8.8 15.2h4.4"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.6 4.2 2.8 6.4 7 7-4.2.6-6.4 2.8-7 7-.6-4.2-2.8-6.4-7-7 4.2-.6 6.4-2.8 7-7Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.8" rx="3"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.3" r="1.1" fill="currentColor" stroke="none"/></symbol>
+  </svg>
+
+  <!-- ======================= 应用外壳 ======================= -->
+  <div class="app" id="app">
+
+    <!-- 桌面侧栏 -->
+    <aside class="sidebar" aria-label="主导航">
+      <a class="brand" href="#/home" aria-label="回到总览">
+        <span class="brand-mark"><svg class="ico"><use href="#i-shop"></use></svg></span>
+        <span class="brand-text">
+          <span class="brand-name" id="sideShopName">我家超市</span>
+          <span class="brand-sub">家庭超市账本</span>
+        </span>
+      </a>
+
+      <button type="button" class="btn btn-primary side-add" data-action="open-add-menu">
+        <svg class="ico"><use href="#i-plus"></use></svg> 记一笔
+      </button>
+
+      <nav class="nav">
+        <a class="nav-item" href="#/home" data-nav="home"><svg class="ico"><use href="#i-home"></use></svg><span>总览</span></a>
+        <a class="nav-item" href="#/income" data-nav="income"><svg class="ico"><use href="#i-wallet"></use></svg><span>每日收入</span></a>
+        <a class="nav-item" href="#/deliveries" data-nav="deliveries"><svg class="ico"><use href="#i-truck"></use></svg><span>送货记录</span></a>
+        <a class="nav-item" href="#/debts" data-nav="debts"><svg class="ico"><use href="#i-coin"></use></svg><span>欠款汇总</span><span class="nav-badge" id="navDebtBadge" hidden>0</span></a>
+        <a class="nav-item" href="#/more" data-nav="more"><svg class="ico"><use href="#i-settings"></use></svg><span>更多设置</span></a>
+      </nav>
+
+      <div class="side-foot">
+        <a class="side-backup" href="#/more" id="sideBackupLink">
+          <span class="side-backup-ico"><svg class="ico"><use href="#i-shield"></use></svg></span>
+          <span>
+            <b>数据保存在本机</b>
+            <small id="sideBackupText">还没有备份过</small>
+          </span>
+        </a>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <div class="main-wrap">
+      <header class="topbar" id="topbar">
+        <a class="brand" href="#/home" aria-label="回到总览">
+          <span class="brand-mark"><svg class="ico"><use href="#i-shop"></use></svg></span>
+          <span class="brand-name" id="topShopName">我家超市</span>
+        </a>
+        <span class="topbar-date" id="topDate">12月21日 周一</span>
+        <a class="icon-btn" href="#/more" aria-label="更多设置"><svg class="ico"><use href="#i-settings"></use></svg></a>
+      </header>
+
+      <div class="demo-banner" id="demoBanner" hidden>
+        <span class="demo-dot"></span>
+        <span class="demo-text"><b>示例预览</b> · 演示数据不会保存</span>
+        <button type="button" class="demo-exit" data-action="demo-exit">开始记自己的账</button>
+      </div>
+
+      <main class="view" id="view" tabindex="-1"></main>
+    </div>
+
+    <!-- 手机底部导航 -->
+    <nav class="bottom-nav" aria-label="底部导航">
+      <a class="tab" href="#/home" data-nav="home"><svg class="ico"><use href="#i-home"></use></svg><span>总览</span></a>
+      <a class="tab" href="#/income" data-nav="income"><svg class="ico"><use href="#i-wallet"></use></svg><span>收入</span></a>
+      <button type="button" class="tab-fab" data-action="open-add-menu" aria-label="记一笔">
+        <span class="fab"><svg class="ico"><use href="#i-plus"></use></svg></span>
+        <span>记一笔</span>
+      </button>
+      <a class="tab" href="#/deliveries" data-nav="deliveries"><svg class="ico"><use href="#i-truck"></use></svg><span>送货</span></a>
+      <a class="tab" href="#/debts" data-nav="debts"><span class="tab-ico-wrap"><svg class="ico"><use href="#i-coin"></use></svg><span class="tab-badge" id="tabDebtBadge" hidden>0</span></span><span>欠款</span></a>
+    </nav>
+  </div>
+
+  <!-- 弹层根节点 -->
+  <div id="sheetRoot" class="sheet-root" hidden></div>
+
+  <!-- 提示条 -->
+  <div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- 首次欢迎页 -->
+  <div class="welcome" id="welcome" hidden>
+    <div class="welcome-card" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+      <div class="welcome-art">
+        <svg class="welcome-scene" viewBox="0 0 440 440" role="img" aria-label="温馨的小超市插画">
+          <circle cx="220" cy="228" r="182" fill="rgba(255,255,255,.13)"/>
+          <circle cx="356" cy="78" r="34" fill="#FFD98A" opacity=".92"/>
+          <circle cx="70" cy="118" r="24" fill="#FFD98A"/>
+          <text x="70" y="126" text-anchor="middle" font-size="26" font-weight="800" fill="#B4611D">¥</text>
+          <circle cx="372" cy="252" r="19" fill="#FFE2AE"/>
+          <text x="372" y="259" text-anchor="middle" font-size="21" font-weight="800" fill="#B4611D">¥</text>
+          <circle cx="102" cy="64" r="13" fill="#FFE9C4" opacity=".9"/>
+          <path d="M48 206c1.4 9.4 5.8 13.8 15.2 15.2-9.4 1.4-13.8 5.8-15.2 15.2-1.4-9.4-5.8-13.8-15.2-15.2 9.4-1.4 13.8-5.8 15.2-15.2Z" fill="#FFE3A6" opacity=".9"/>
+          <path d="M404 170c1 7 4.3 10.3 11.3 11.3-7 1-10.3 4.3-11.3 11.3-1-7-4.3-10.3-11.3-11.3 7-1 10.3-4.3 11.3-11.3Z" fill="#FFE3A6" opacity=".85"/>
+
+          <ellipse cx="222" cy="396" rx="178" ry="22" fill="rgba(90,32,8,.24)"/>
+
+          <!-- 招牌 -->
+          <rect x="112" y="118" width="216" height="62" rx="16" fill="#49301F"/>
+          <rect x="120" y="126" width="200" height="46" rx="10" fill="none" stroke="#8A5B3C" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>
+          <text x="220" y="158" text-anchor="middle" font-size="27" font-weight="800" fill="#FFE2BF" letter-spacing="4">我家超市</text>
+
+          <!-- 店体 -->
+          <rect x="92" y="186" width="256" height="196" rx="16" fill="#FFF8EF"/>
+          <rect x="92" y="186" width="256" height="196" rx="16" fill="none" stroke="#F0DCC6" stroke-width="2"/>
+
+          <!-- 遮阳棚 -->
+          <g>
+            <path d="M82 190h276v26H82z" fill="#F6C7A6"/>
+            <g>
+              <rect x="82" y="190" width="34.5" height="28" fill="#F26B38"/><circle cx="99.25" cy="218" r="17.25" fill="#F26B38"/>
+              <rect x="116.5" y="190" width="34.5" height="28" fill="#FFF4E7"/><circle cx="133.75" cy="218" r="17.25" fill="#FFF4E7"/>
+              <rect x="151" y="190" width="34.5" height="28" fill="#F26B38"/><circle cx="168.25" cy="218" r="17.25" fill="#F26B38"/>
+              <rect x="185.5" y="190" width="34.5" height="28" fill="#FFF4E7"/><circle cx="202.75" cy="218" r="17.25" fill="#FFF4E7"/>
+              <rect x="220" y="190" width="34.5" height="28" fill="#F26B38"/><circle cx="237.25" cy="218" r="17.25" fill="#F26B38"/>
+              <rect x="254.5" y="190" width="34.5" height="28" fill="#FFF4E7"/><circle cx="271.75" cy="218" r="17.25" fill="#FFF4E7"/>
+              <rect x="289" y="190" width="34.5" height="28" fill="#F26B38"/><circle cx="306.25" cy="218" r="17.25" fill="#F26B38"/>
+              <rect x="323.5" y="190" width="34.5" height="28" fill="#FFF4E7"/><circle cx="340.75" cy="218" r="17.25" fill="#FFF4E7"/>
+            </g>
+          </g>
+
+          <!-- 橱窗 -->
+          <rect x="116" y="252" width="112" height="88" rx="10" fill="#FFE9CB"/>
+          <rect x="116" y="252" width="112" height="88" rx="10" fill="none" stroke="#E8CBA8" stroke-width="2.5"/>
+          <path d="M124 281h96M124 308h96" stroke="#D9B68E" stroke-width="3" stroke-linecap="round"/>
+          <rect x="128" y="262" width="15" height="16" rx="3" fill="#F26B38"/>
+          <rect x="147" y="258" width="13" height="20" rx="3" fill="#E7B34C"/>
+          <rect x="164" y="264" width="17" height="14" rx="3" fill="#2E9C6E"/>
+          <circle cx="195" cy="271" r="8" fill="#D1577F"/>
+          <rect x="128" y="289" width="18" height="16" rx="3" fill="#6C8EDB"/>
+          <rect x="150" y="292" width="13" height="13" rx="3" fill="#F26B38"/>
+          <rect x="167" y="286" width="20" height="19" rx="3" fill="#F2B24A"/>
+          <circle cx="199" cy="296" r="7" fill="#2E9C6E"/>
+          <!-- 橱窗里的价签 -->
+          <rect x="182" y="257" width="36" height="15" rx="7.5" fill="#49301F"/>
+          <text x="200" y="268.5" text-anchor="middle" font-size="10" font-weight="700" fill="#FFE2BF">营业中</text>
+
+          <!-- 门 -->
+          <rect x="246" y="244" width="78" height="138" rx="12" fill="#2F7D5D"/>
+          <rect x="256" y="254" width="58" height="68" rx="8" fill="#FFE9CB"/>
+          <path d="M285 256v64" stroke="#E8CBA8" stroke-width="3"/>
+          <circle cx="311" cy="322" r="4" fill="#FFD98A"/>
+          <rect x="246" y="336" width="78" height="16" rx="5" fill="#27684D"/>
+
+          <!-- 地基 -->
+          <rect x="88" y="378" width="264" height="12" rx="6" fill="#E7D1BA"/>
+
+          <!-- 左边的水果筐 -->
+          <rect x="38" y="348" width="62" height="42" rx="9" fill="#D89F63"/>
+          <path d="M44 362h50M44 376h50" stroke="#BE8450" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="52" cy="344" r="10" fill="#F26B38"/>
+          <circle cx="68" cy="340" r="11" fill="#F2B24A"/>
+          <circle cx="85" cy="345" r="10" fill="#E2552B"/>
+          <path d="M69 330c3-6 8-8 13-7" stroke="#4E9D6B" stroke-width="4" stroke-linecap="round" fill="none"/>
+
+          <!-- 右边的绿植 -->
+          <path d="M366 348h40l-6 42h-28z" fill="#D9754A"/>
+          <path d="M386 346c-20-8-27-24-22-40 16 4 24 20 22 40Z" fill="#4E9D6B"/>
+          <path d="M386 346c19-9 25-25 19-41-15 5-22 21-19 41Z" fill="#66B07F"/>
+          <path d="M386 346c-2-18 3-33 15-44 7 14 1 32-15 44Z" fill="#3D8B5D"/>
+        </svg>
+        <div class="welcome-art-caption">
+          <b>把日子过好，把账记清</b>
+          <span>一家人的小超市，值得被好好记录</span>
+        </div>
+      </div>
+
+      <div class="welcome-body">
+        <div class="welcome-eyebrow"><span></span>家庭超市账本</div>
+        <h1 id="welcomeTitle">把超市的账，<br><em>记得明明白白</em></h1>
+        <p class="welcome-lead">给爸爸妈妈用的记账小工具：记收入、记送货、看欠款，一看就懂。</p>
+
+        <ul class="welcome-feats">
+          <li>
+            <span class="feat-ico feat-orange"><svg class="ico"><use href="#i-wallet"></use></svg></span>
+            <span><b>每天收入，一眼看懂</b><small>门店收入记一笔，外送收款自动汇总</small></span>
+          </li>
+          <li>
+            <span class="feat-ico feat-green"><svg class="ico"><use href="#i-coins"></use></svg></span>
+            <span><b>送了多少货，谁还欠着</b><small>点一下“已收款”，欠款自动减少</small></span>
+          </li>
+          <li>
+            <span class="feat-ico feat-blue"><svg class="ico"><use href="#i-trend"></use></svg></span>
+            <span><b>图表看趋势，月底心里有数</b><small>近 30 天、近 6 个月走势清清楚楚</small></span>
+          </li>
+        </ul>
+
+        <div class="welcome-actions">
+          <button type="button" class="btn btn-primary btn-xl" data-action="welcome-start">
+            开始记账 <svg class="ico"><use href="#i-arrow-right"></use></svg>
+          </button>
+          <button type="button" class="btn btn-ghost btn-xl" data-action="welcome-demo">先看看示例账本</button>
+        </div>
+        <p class="welcome-foot"><svg class="ico"><use href="#i-shield"></use></svg> 不用注册 · 数据只保存在这台设备上 · 打开就能用</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隐藏的文件选择器（导入备份用） -->
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+
+  <script src="assets/vendor/echarts.min.js"></script>
+  <script src="assets/js/store.js"></script>
+  <script src="assets/js/charts.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>
