@@ -60,8 +60,8 @@ test('金额格式化', () => {
 function fixture() {
   const state = S.emptyState('2026-12-01T00:00:00.000Z');
   state.daily = {
-    '2026-12-01': { store: 800, other: 20, note: '开门红', updatedAt: '' },
-    '2026-12-02': { store: 900, other: 0, note: '', updatedAt: '' }
+    '2026-12-01': { cash: 300, wechat: 400, alipay: 100, store: 800, other: 20, note: '开门红', updatedAt: '' },
+    '2026-12-02': { cash: 500, wechat: 300, alipay: 100, store: 900, other: 0, note: '', updatedAt: '' }
   };
   state.deliveries = [
     { id: 'a', date: '2026-12-01', customer: '李叔', amount: 200, settled: true, settleDate: '2026-12-02', note: '', createdAt: '2026-12-01T08:00:00.000Z' },
@@ -69,6 +69,17 @@ function fixture() {
     { id: 'c', date: '2026-12-02', customer: '王姨', amount: 50, settled: true, settleDate: '2026-12-02', note: '', createdAt: '2026-12-02T08:00:00.000Z' },
     { id: 'd', date: '2026-11-20', customer: '李叔', amount: 400, settled: false, settleDate: '', note: '', createdAt: '2026-11-20T08:00:00.000Z' },
     { id: 'e', date: '2026-11-25', customer: '王姨', amount: 80, settled: true, settleDate: '2026-12-01', note: '', createdAt: '2026-11-25T08:00:00.000Z' }
+  ];
+  state.customers = [
+    { id: 'c1', name: '李叔', phone: '13800000001', address: '小区 1 号', note: '常客', createdAt: '2026-11-01T00:00:00.000Z' },
+    { id: 'c2', name: '王姨', phone: '', address: '', note: '', createdAt: '2026-11-01T00:00:00.000Z' }
+  ];
+  state.suppliers = [
+    { id: 's1', name: '福源批发', contact: '王经理', phone: '13900000001', address: '批发市场', note: '周一周四送货', createdAt: '2026-11-01T00:00:00.000Z' }
+  ];
+  state.purchases = [
+    { id: 'p1', date: '2026-12-01', supplier: '福源批发', amount: 300, paid: false, payDate: '', note: '大米', createdAt: '2026-12-01T08:00:00.000Z' },
+    { id: 'p2', date: '2026-11-28', supplier: '福源批发', amount: 200, paid: true, payDate: '2026-12-01', note: '', createdAt: '2026-11-28T08:00:00.000Z' }
   ];
   return state;
 }
@@ -203,9 +214,85 @@ test('CSV 导出带 BOM、表头与自动计算的未收金额', () => {
   assert.ok(lines.some(l => l === '2026-12-02,王姨,50.00,已结清,2026-12-02,0.00,'));
   const daily = S.csvDaily(s);
   const dl = daily.trim().split('\r\n');
-  assert.strictEqual(dl[0], '日期,门店收入,其他收入,外送收款,当日合计,备注');
-  assert.ok(dl.includes('2026-12-02,900.00,0.00,250.00,1150.00,'));
-  assert.ok(dl.includes('2026-12-01,800.00,20.00,80.00,900.00,开门红'));
+  assert.strictEqual(dl[0], '日期,现金,微信收款,支付宝收款,门店收入合计,其他收入,外送收款,当日合计,备注');
+  assert.ok(dl.includes('2026-12-02,500.00,300.00,100.00,900.00,0.00,250.00,1150.00,'));
+  assert.ok(dl.includes('2026-12-01,300.00,400.00,100.00,800.00,20.00,80.00,900.00,开门红'));
+});
+
+console.log('门店收款方式');
+test('现金 / 微信 / 支付宝拆分与合计', () => {
+  const s = fixture();
+  const info = S.dayInfo(s, '2026-12-01');
+  assert.strictEqual(info.cash, 300);
+  assert.strictEqual(info.wechat, 400);
+  assert.strictEqual(info.alipay, 100);
+  assert.strictEqual(info.store, 800);
+  const range = S.rangeTotals(s, '2026-12-01', '2026-12-02');
+  assert.strictEqual(range.cash, 800);
+  assert.strictEqual(range.wechat, 700);
+  assert.strictEqual(range.alipay, 200);
+  assert.strictEqual(range.store, 1700);
+});
+
+test('旧备份只有 store 时归到现金，合计不变', () => {
+  const s = S.normalizeState({ daily: { '2026-12-01': { store: 120, other: 0, note: '' } } });
+  const rec = s.daily['2026-12-01'];
+  assert.strictEqual(rec.cash, 120);
+  assert.strictEqual(rec.wechat, 0);
+  assert.strictEqual(rec.alipay, 0);
+  assert.strictEqual(rec.store, 120);
+});
+
+console.log('客户 / 供应商 / 进货');
+test('客户档案与送货数据联动', () => {
+  const s = fixture();
+  const list = S.customerProfiles(s, '2026-12-21');
+  assert.strictEqual(list.length, 2);
+  const li = list.find(x => x.name === '李叔');
+  assert.strictEqual(li.phone, '13800000001');
+  assert.strictEqual(li.count, 3);
+  assert.strictEqual(li.debt, 500);
+  assert.strictEqual(li.ageDays, 31);
+  const wang = list.find(x => x.name === '王姨');
+  assert.strictEqual(wang.debt, 0);
+  assert.strictEqual(wang.count, 2);
+});
+
+test('供应商应付账款与进货统计', () => {
+  const s = fixture();
+  const pay = S.payablesSummary(s, '2026-12-21');
+  assert.strictEqual(pay.total, 300);
+  assert.strictEqual(pay.suppliers, 1);
+  assert.strictEqual(pay.count, 1);
+  const sup = S.supplierProfiles(s, '2026-12-21')[0];
+  assert.strictEqual(sup.name, '福源批发');
+  assert.strictEqual(sup.contact, '王经理');
+  assert.strictEqual(sup.total, 500);
+  assert.strictEqual(sup.payable, 300);
+  assert.strictEqual(S.purchaseMonthTotal(s, '2026-12'), 300);
+});
+
+test('新数据规范化、备份往返与进货 CSV', () => {
+  const raw = S.emptyState();
+  raw.customers = [{ id: 'c1', name: ' 李叔 ', phone: ' 13800000001 ' }, { id: 'c1', name: '李叔' }, { name: '' }];
+  raw.suppliers = [{ id: 's1', name: '福源批发', contact: '王经理' }];
+  raw.purchases = [
+    { id: 'p1', date: '2026-12-21', supplier: '福源批发', amount: 88.5, paid: true, payDate: '', note: '补货' },
+    { id: 'p2', date: '2026-02-30', supplier: '福源批发', amount: 10, paid: false, payDate: '' },
+    { id: 'p3', date: '2026-12-20', supplier: '', amount: 20, paid: false, payDate: '' }
+  ];
+  const s = S.normalizeState(raw);
+  assert.strictEqual(s.customers.length, 1);
+  assert.strictEqual(s.customers[0].name, '李叔');
+  assert.strictEqual(s.suppliers[0].contact, '王经理');
+  assert.strictEqual(s.purchases.length, 1);
+  assert.strictEqual(s.purchases[0].payDate, '2026-12-21');
+  const restored = S.parseBackup(JSON.stringify(S.buildBackup(s)));
+  assert.strictEqual(restored.customers.length, 1);
+  assert.strictEqual(restored.purchases[0].amount, 88.5);
+  const csv = S.csvPurchases(s).trim().split('\r\n');
+  assert.strictEqual(csv[0], '日期,供应商,进货金额,是否付款,付款日期,未付金额,备注');
+  assert.ok(csv.includes('2026-12-21,福源批发,88.50,已付款,2026-12-21,0.00,补货'));
 });
 
 console.log('示例数据');
@@ -225,6 +312,11 @@ test('示例数据不变量与规模', () => {
   });
   const todayInfo = S.dayInfo(s, today);
   assert.ok(todayInfo.store > 0, '今天门店收入');
+  assert.strictEqual(S.round2(todayInfo.cash + todayInfo.wechat + todayInfo.alipay), todayInfo.store, '三种收款之和等于门店合计');
+  Object.keys(s.daily).forEach(k => {
+    const rec = s.daily[k];
+    assert.strictEqual(S.round2(rec.cash + rec.wechat + rec.alipay), rec.store, '拆分合计 ' + k);
+  });
   assert.ok(todayInfo.received > 0, '今天外送收款');
   const debt = S.debtSummary(s, today);
   assert.ok(debt.total > 0 && debt.customers >= 3, '欠款 ' + debt.total + ' / ' + debt.customers);
@@ -232,6 +324,8 @@ test('示例数据不变量与规模', () => {
   assert.ok(buckets[2].count >= 1, '应有 60 天以上旧账');
   const months = S.monthSeries(s, S.monthOf(today), 6);
   assert.ok(months.every(m => m.total > 0), '近 6 个月均有收入');
+  assert.ok(s.customers.length >= 4 && s.suppliers.length >= 4 && s.purchases.length > 30, '示例应包含客户/供应商/进货');
+  assert.ok(S.payablesSummary(s, today).total > 0, '示例应有应付货款');
   const st = S.monthStats(s, S.monthOf(today));
   console.log('    示例规模：送货 ' + s.deliveries.length + ' 笔，日收入 ' + Object.keys(s.daily).length + ' 天，本月合计 ' + S.fmtMoney(st.total) + '，欠款 ' + S.fmtMoney(debt.total) + '（' + debt.customers + ' 位客户），近 6 月：' + months.map(m => S.fmtCompact(m.total)).join(' / '));
 });

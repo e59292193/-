@@ -1,6 +1,6 @@
 /*!
  * 我家超市账本 · 页面与交互
- * 纯原生 JS，无需构建；数据保存在浏览器 localStorage，示例模式只在内存中。
+ * 纯原生 JS，无需构建；数据保存在浏览器 localStorage（登录后自动同步到云端），示例模式只在内存中。
  */
 (function () {
   'use strict';
@@ -126,7 +126,7 @@
    * 1. 应用状态
    * ============================================================ */
 
-  var ROUTES = ['home', 'income', 'deliveries', 'debts', 'more'];
+  var ROUTES = ['home', 'income', 'deliveries', 'debts', 'customers', 'suppliers', 'more'];
 
   var realState = null;   // 真正保存在本机的账本
   var state = null;       // 当前展示的账本（示例模式下是内存副本）
@@ -144,6 +144,11 @@
     deliveryMonth: 'all',
     deliveryKeyword: '',
     deliveryLimit: 30,
+    customerKeyword: '',
+    supplierKeyword: '',
+    supplierTab: 'suppliers',
+    supplierStatus: 'all',
+    supplierLimit: 30,
     debtOpen: {},
     debtInit: false,
     hideChecklist: false,
@@ -161,6 +166,11 @@
     ui.deliveryMonth = 'all';
     ui.deliveryKeyword = '';
     ui.deliveryLimit = 30;
+    ui.customerKeyword = '';
+    ui.supplierKeyword = '';
+    ui.supplierTab = 'suppliers';
+    ui.supplierStatus = 'all';
+    ui.supplierLimit = 30;
     ui.debtOpen = {};
     ui.debtInit = false;
     ui.hideChecklist = false;
@@ -172,6 +182,41 @@
       if (state.deliveries[i].id === id) return state.deliveries[i];
     }
     return null;
+  }
+
+  function findPurchase(id) {
+    var list = state.purchases || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i];
+    }
+    return null;
+  }
+
+  function findProfile(kind, id, name) {
+    var list = state[kind] || [];
+    for (var i = 0; i < list.length; i++) {
+      if (id && list[i].id === id) return list[i];
+      if (!id && name && list[i].name === name) return list[i];
+    }
+    return null;
+  }
+
+  /** 记送货 / 记进货时自动建档，避免档案和账本对不上 */
+  function ensureProfile(kind, name) {
+    var key = kind === 'customer' ? 'customers' : 'suppliers';
+    if (!state[key]) state[key] = [];
+    for (var i = 0; i < state[key].length; i++) {
+      if (state[key][i].name === name) return state[key][i];
+    }
+    var p = {
+      id: S.uid(kind === 'customer' ? 'c' : 's'),
+      name: name,
+      phone: '', address: '', note: '',
+      createdAt: nowIso()
+    };
+    if (kind === 'supplier') p.contact = '';
+    state[key].push(p);
+    return p;
   }
 
   /* ============================================================
@@ -234,6 +279,7 @@
       realState = state;
       var ok = S.saveState(state);
       if (!ok) toast('保存失败：浏览器存储不可用或空间不足，请尽快导出备份', { type: 'error', duration: 5000 });
+      if (window.SMCloud && SMCloud.isConfigured()) SMCloud.markDirty();
     }
     renderPage();
   }
@@ -333,6 +379,13 @@
       if (badge > 0) { el.hidden = false; el.textContent = badge > 99 ? '99+' : String(badge); }
       else { el.hidden = true; }
     });
+
+    var pay = S.payablesSummary(state, t);
+    var pb = document.getElementById('navPayableBadge');
+    if (pb) {
+      if (pay.count > 0) { pb.hidden = false; pb.textContent = pay.count > 99 ? '99+' : String(pay.count); }
+      else pb.hidden = true;
+    }
 
     var bt = $('#sideBackupText');
     if (bt) {
@@ -444,6 +497,8 @@
     else if (route === 'income') html = renderIncome();
     else if (route === 'deliveries') html = renderDeliveries();
     else if (route === 'debts') html = renderDebts();
+    else if (route === 'customers') html = renderCustomers();
+    else if (route === 'suppliers') html = renderSuppliers();
     else html = renderMore();
     view.innerHTML = html;
     setActiveNav(route);
@@ -523,6 +578,7 @@
     var info = S.dayInfo(state, t);
     var ms = S.monthStats(state, ym);
     var debt = S.debtSummary(state, t);
+    var pay = S.payablesSummary(state, t);
 
     // 较上月同期
     var prevYm = S.addMonths(ym, -1);
@@ -728,6 +784,9 @@
       '<div class="dash-top">' + hero + kpis + '</div>' +
       renderChecklist() +
       '<div class="dash-mid">' + trendCard + donutCard + '</div>' +
+      '<button type="button" class="supplier-strip" data-action="go-suppliers">' + icon('box') +
+        '<span><b>进货与货款</b><small>本月进货 ' + S.fmtMoney(S.purchaseMonthTotal(state, ym)) + ' · 未付 ' + S.fmtMoney(pay.total) + '</small></span>' + icon('arrow-right') +
+      '</button>' +
       '<div class="dash-bottom">' + debtCard + recentCard + '</div>' +
       renderBackupNudge() +
     '</div>';
@@ -840,7 +899,13 @@
       listInner = '<div class="income-list">' + rows.map(function (d) {
         var info = S.dayInfo(state, d.date);
         var subParts = [];
-        if (info.store > 0) subParts.push('门店 ' + S.fmtMoneyShort(info.store));
+        if (info.store > 0) {
+          var payParts = [];
+          if (info.cash > 0) payParts.push('现金 ' + S.fmtMoneyShort(info.cash));
+          if (info.wechat > 0) payParts.push('微信 ' + S.fmtMoneyShort(info.wechat));
+          if (info.alipay > 0) payParts.push('支付宝 ' + S.fmtMoneyShort(info.alipay));
+          subParts.push(payParts.length ? payParts.join(' / ') : '门店 ' + S.fmtMoneyShort(info.store));
+        }
         if (info.other > 0) subParts.push('其他 ' + S.fmtMoneyShort(info.other));
         if (info.received > 0) subParts.push('外送 ' + S.fmtMoneyShort(info.received));
         if (!subParts.length) subParts.push('—');
@@ -873,7 +938,7 @@
     var tipCard = '<section class="card tip-card">' +
       '<h3 class="card-title">' + icon('spark') + '记收入的小窍门</h3>' +
       '<ul class="tip-list">' +
-        '<li><span class="tip-n">1</span><span><b>门店收入</b>：柜台卖货一共收了多少钱，每天只记一条。</span></li>' +
+        '<li><span class="tip-n">1</span><span><b>门店收入</b>：现金、微信、支付宝分别填，合计自动算，每天只记一条。</span></li>' +
         '<li><span class="tip-n">2</span><span><b>外送收款不用手填</b>：送货收到钱后点“已收款”，会自动算进那天的外送收款。</span></li>' +
         '<li><span class="tip-n">3</span><span><b>记错了</b>：在下面列表里点那一天，或者点图上的柱子，随时能改。</span></li>' +
       '</ul>' +
@@ -1121,7 +1186,10 @@
           '<span class="debts-toggle">' + (isOpen ? '收起' : '查看明细') + icon('chev-down') + '</span>' +
         '</span>' +
       '</button>' +
-      '<div class="debt-items"><div class="debt-items-inner"><div class="debt-items-pad">' + itemsHtml + '</div></div></div>' +
+      '<div class="debt-items"><div class="debt-items-inner"><div class="debt-items-pad">' + itemsHtml +
+        '<button type="button" class="card-link" data-action="settle-all-customer" data-name="' + esc(c.customer) + '">一键收齐这位客户的欠款</button>' +
+        '<button type="button" class="card-link" data-action="open-customer-by-name" data-name="' + esc(c.customer) + '">查看客户档案 ' + icon('arrow-right') + '</button>' +
+      '</div></div></div>' +
     '</article>';
   }
 
@@ -1195,7 +1263,8 @@
     var custHtml = debt.list.map(function (c, i) { return debtCustomerHTML(c, i, t); }).join('');
 
     return '<div class="page">' +
-      '<div class="page-head"><div><h1 class="page-title">欠款汇总</h1><p class="page-sub">点开客户，收到一笔就点一笔“已收款”</p></div></div>' +
+      '<div class="page-head"><div><h1 class="page-title">欠款汇总</h1><p class="page-sub">点开客户，收到一笔就点一笔“已收款”</p></div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="go-customers">' + icon('users') + '客户管理</button></div>' +
       hero +
       '<div class="debt-charts">' + agingCard + rankCard + '</div>' +
       '<div class="card-head" style="margin:4px 4px 10px"><div><h3 class="card-title">按客户看明细</h3><p class="card-desc">共 ' + debt.customers + ' 位客户 · 点客户名字展开或收起</p></div></div>' +
@@ -1208,6 +1277,532 @@
     if (debt.total > 0 && debt.list.length && document.getElementById('debtRankChart')) {
       C.debtRanking('debtRankChart', debt.list);
     }
+  }
+
+  /* ============================================================
+   * 9.5 客户管理 / 供应商与进货
+   * ============================================================ */
+
+  function filteredCustomers() {
+    var all = S.customerProfiles(state, getToday());
+    var kw = (ui.customerKeyword || '').trim().toLowerCase();
+    if (!kw) return all;
+    return all.filter(function (c) {
+      return (c.name + ' ' + c.phone + ' ' + c.address + ' ' + c.note).toLowerCase().indexOf(kw) >= 0;
+    });
+  }
+
+  function customerRowsHTML(list) {
+    if (!list.length) {
+      return emptyHTML({
+        art: ART.users || ART.check,
+        title: ui.customerKeyword ? '没找到这个客户' : '还没有客户',
+        text: ui.customerKeyword ? '换个名字或手机号再搜搜看。' : '记一笔送货时填客户名字，就会自动生成客户档案。',
+        actions: ui.customerKeyword ? '' : '<button type="button" class="btn btn-primary btn-sm" data-action="add-customer">' + icon('plus') + '新增客户</button>'
+      });
+    }
+    return list.map(function (c) {
+      var key = c.id ? 'data-id="' + esc(c.id) + '"' : 'data-name="' + esc(c.name) + '"';
+      var sub = c.count ? c.count + ' 笔送货 · 最近 ' + S.dateCN(c.lastDate) : '还没有送货记录';
+      if (c.phone) sub = c.phone + ' · ' + sub;
+      return '<button type="button" class="profile-row" data-action="open-customer" ' + key + '>' +
+        avatarHTML(c.name) +
+        '<span class="profile-main"><b>' + esc(c.name) + '</b><small>' + esc(sub) + '</small></span>' +
+        '<span class="profile-right">' +
+          (c.debt > 0
+            ? '<b class="num red">' + S.fmtMoney(c.debt) + '</b><small>未收欠款</small>'
+            : '<b class="num">' + S.fmtMoney(c.total) + '</b><small>累计送货</small>') +
+        '</span>' + icon('chev-right') +
+      '</button>';
+    }).join('');
+  }
+
+  function renderCustomers() {
+    var t = getToday();
+    var all = S.customerProfiles(state, t);
+    var debt = S.debtSummary(state, t);
+    var withDebt = all.filter(function (c) { return c.debt > 0; }).length;
+    var list = filteredCustomers();
+    var hero = '<section class="card profile-hero">' +
+      '<div class="profile-stat"><span>客户总数</span><b class="num">' + all.length + '</b><small>位</small></div>' +
+      '<div class="profile-stat"><span>有欠款的客户</span><b class="num red">' + withDebt + '</b><small>位</small></div>' +
+      '<div class="profile-stat"><span>合计未收欠款</span><b class="num red">' + S.fmtMoney(debt.total) + '</b><small>记送货时自动算</small></div>' +
+    '</section>';
+    var tools = '<div class="list-tools">' +
+      '<input type="search" class="input" data-customer-search placeholder="搜客户名字或手机号" value="' + esc(ui.customerKeyword || '') + '" aria-label="搜索客户">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="customer-search-clear"' + (ui.customerKeyword ? '' : ' hidden') + '>清空</button>' +
+      '<button type="button" class="btn btn-primary" data-action="add-customer">' + icon('plus') + '新增客户</button>' +
+    '</div>';
+    return '<div class="page">' +
+      '<div class="page-head"><div><h1 class="page-title">客户管理</h1><p class="page-sub">客户档案、送货记录和欠款，都在这里</p></div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="add-delivery">' + icon('plus') + '记送货</button></div>' +
+      hero + tools + '<div class="profile-list" id="customerList">' + customerRowsHTML(list) + '</div>' +
+    '</div>';
+  }
+
+  function filteredPurchases() {
+    var list = (state.purchases || []).slice();
+    var status = ui.supplierStatus || 'all';
+    var kw = (ui.supplierKeyword || '').trim().toLowerCase();
+    list = list.filter(function (p) {
+      if (status === 'unpaid' && p.paid) return false;
+      if (status === 'paid' && !p.paid) return false;
+      if (kw) {
+        var hay = (p.supplier + ' ' + p.note + ' ' + p.amount).toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
+    list.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      return String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+    return list;
+  }
+
+  function purchaseRowsHTML(list) {
+    if (!list.length) {
+      return emptyHTML({
+        art: ART.box,
+        title: ui.supplierKeyword || ui.supplierStatus !== 'all' ? '没有符合条件的进货' : '还没有进货记录',
+        text: '记一笔进货，付没付钱都清清楚楚，没付的会自动算进应付货款。',
+        actions: '<button type="button" class="btn btn-primary btn-sm" data-action="add-purchase">' + icon('plus') + '记一笔进货</button>'
+      });
+    }
+    var shown = list.slice(0, ui.supplierLimit || 30);
+    var html = shown.map(function (p) {
+      return '<div class="purchase-row">' +
+        '<button type="button" class="purchase-main" data-action="edit-purchase" data-id="' + esc(p.id) + '">' +
+          '<span class="purchase-date">' + S.dateCN(p.date) + '</span>' +
+          '<span class="purchase-info"><b>' + esc(p.supplier) + '</b><small>' + esc(p.note || (p.paid ? '已付款' : '未付款')) + '</small></span>' +
+          '<span class="purchase-amt num">' + S.fmtMoney(p.amount) + '</span>' +
+          '<span class="status-pill ' + (p.paid ? 'ok' : 'warn') + '">' + (p.paid ? '已付款' : '未付款') + '</span>' +
+        '</button>' +
+        (p.paid ? '' : '<button type="button" class="btn btn-green btn-sm" data-action="pay-purchase" data-id="' + esc(p.id) + '">已付款</button>') +
+      '</div>';
+    }).join('');
+    if (list.length > shown.length) {
+      html += '<button type="button" class="card-link" data-action="supplier-more">再看 ' + Math.min(30, list.length - shown.length) + ' 笔 ' + icon('chev-down') + '</button>';
+    }
+    return html;
+  }
+
+  function filteredSuppliers() {
+    var all = S.supplierProfiles(state, getToday());
+    var kw = (ui.supplierKeyword || '').trim().toLowerCase();
+    if (!kw) return all;
+    return all.filter(function (s) {
+      return (s.name + ' ' + s.contact + ' ' + s.phone + ' ' + s.note).toLowerCase().indexOf(kw) >= 0;
+    });
+  }
+
+  function supplierRowsHTML(list) {
+    if (!list.length) {
+      return emptyHTML({
+        art: ART.box,
+        title: ui.supplierKeyword ? '没找到这个供应商' : '还没有供应商',
+        text: ui.supplierKeyword ? '换个名字再搜搜看。' : '记一笔进货时填供应商名字，就会自动生成档案。',
+        actions: ui.supplierKeyword ? '' : '<button type="button" class="btn btn-primary btn-sm" data-action="add-supplier">' + icon('plus') + '新增供应商</button>'
+      });
+    }
+    return list.map(function (s) {
+      var key = s.id ? 'data-id="' + esc(s.id) + '"' : 'data-name="' + esc(s.name) + '"';
+      var sub = s.count ? s.count + ' 笔进货 · 最近 ' + S.dateCN(s.lastDate) : '还没有进货记录';
+      if (s.contact) sub = s.contact + ' · ' + sub;
+      return '<button type="button" class="profile-row" data-action="open-supplier" ' + key + '>' +
+        avatarHTML(s.name) +
+        '<span class="profile-main"><b>' + esc(s.name) + '</b><small>' + esc(sub) + '</small></span>' +
+        '<span class="profile-right">' +
+          (s.payable > 0
+            ? '<b class="num red">' + S.fmtMoney(s.payable) + '</b><small>未付货款</small>'
+            : '<b class="num">' + S.fmtMoney(s.total) + '</b><small>累计进货</small>') +
+        '</span>' + icon('chev-right') +
+      '</button>';
+    }).join('');
+  }
+
+  function renderSuppliers() {
+    var t = getToday();
+    var ym = S.monthOf(t);
+    var all = S.supplierProfiles(state, t);
+    var pay = S.payablesSummary(state, t);
+    var purchased = S.purchaseMonthTotal(state, ym);
+    var tab = ui.supplierTab === 'purchases' ? 'purchases' : 'suppliers';
+    var hero = '<section class="card profile-hero">' +
+      '<div class="profile-stat"><span>供应商</span><b class="num">' + all.length + '</b><small>家</small></div>' +
+      '<div class="profile-stat"><span>本月进货</span><b class="num">' + S.fmtMoney(purchased) + '</b><small>按进货日期算</small></div>' +
+      '<div class="profile-stat"><span>未付货款</span><b class="num red">' + S.fmtMoney(pay.total) + '</b><small>' + pay.count + ' 笔 · ' + pay.suppliers + ' 家</small></div>' +
+    '</section>';
+    var tabs = '<div class="seg supplier-tabs" role="group" aria-label="切换供应商与进货记录">' +
+      '<button type="button" data-action="supplier-tab" data-tab="suppliers"' + (tab === 'suppliers' ? ' class="on"' : '') + '>供应商</button>' +
+      '<button type="button" data-action="supplier-tab" data-tab="purchases"' + (tab === 'purchases' ? ' class="on"' : '') + '>进货记录</button>' +
+    '</div>';
+    var tools;
+    if (tab === 'purchases') {
+      tools = '<div class="list-tools">' +
+        '<input type="search" class="input" data-supplier-search placeholder="搜供应商或备注" value="' + esc(ui.supplierKeyword || '') + '" aria-label="搜索进货记录">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="supplier-search-clear"' + (ui.supplierKeyword ? '' : ' hidden') + '>清空</button>' +
+        '<button type="button" class="btn btn-primary" data-action="add-purchase">' + icon('plus') + '记进货</button></div>' +
+        '<div class="seg small-seg" role="group" aria-label="筛选付款状态">' +
+          '<button type="button" data-action="supplier-status" data-status="all"' + (ui.supplierStatus === 'all' ? ' class="on"' : '') + '>全部</button>' +
+          '<button type="button" data-action="supplier-status" data-status="unpaid"' + (ui.supplierStatus === 'unpaid' ? ' class="on"' : '') + '>未付款</button>' +
+          '<button type="button" data-action="supplier-status" data-status="paid"' + (ui.supplierStatus === 'paid' ? ' class="on"' : '') + '>已付款</button>' +
+        '</div>';
+    } else {
+      tools = '<div class="list-tools">' +
+        '<input type="search" class="input" data-supplier-search placeholder="搜供应商名字或联系人" value="' + esc(ui.supplierKeyword || '') + '" aria-label="搜索供应商">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="supplier-search-clear"' + (ui.supplierKeyword ? '' : ' hidden') + '>清空</button>' +
+        '<button type="button" class="btn btn-primary" data-action="add-supplier">' + icon('plus') + '新增供应商</button></div>';
+    }
+    var body = tab === 'purchases'
+      ? '<div class="purchase-list" id="supplierList">' + purchaseRowsHTML(filteredPurchases()) + '</div>'
+      : '<div class="profile-list" id="supplierList">' + supplierRowsHTML(filteredSuppliers()) + '</div>';
+    return '<div class="page">' +
+      '<div class="page-head"><div><h1 class="page-title">供应商与进货</h1><p class="page-sub">谁供的货、欠多少货款，心里有数</p></div></div>' +
+      hero + tabs + tools + body +
+    '</div>';
+  }
+
+  /** 客户档案：新建 / 查看 / 修改，并与送货、欠款联动 */
+  function openCustomerSheet(id, presetName) {
+    var c = findProfile('customers', id, presetName);
+    var editing = !!c;
+    var t = getToday();
+    var st = editing ? S.customerStats(state, c.name, t) : null;
+    var body = '<form id="customerForm" novalidate autocomplete="off">' +
+      '<div class="field"><div class="field-label"><span>客户名字</span></div>' +
+        '<input type="text" class="input" id="custName" maxlength="20" value="' + esc(editing ? c.name : (presetName || '')) + '" placeholder="比如：李记饭店" data-autofocus></div>' +
+      '<div class="field"><div class="field-label"><span>手机号</span><small>选填</small></div>' +
+        '<input type="tel" class="input" id="custPhone" maxlength="20" value="' + esc(editing ? c.phone : '') + '" placeholder="方便送货时联系"></div>' +
+      '<div class="field"><div class="field-label"><span>地址</span><small>选填</small></div>' +
+        '<input type="text" class="input" id="custAddress" maxlength="60" value="' + esc(editing ? c.address : '') + '" placeholder="送货到哪里"></div>' +
+      '<div class="field"><div class="field-label"><span>备注</span><small>选填</small></div>' +
+        '<input type="text" class="input" id="custNote" maxlength="80" value="' + esc(editing ? c.note : '') + '" placeholder="比如：月底统一结账"></div>' +
+      '<p class="form-error" id="custError" role="alert" hidden></p>' +
+    '</form>';
+    if (editing) {
+      var items = (state.deliveries || []).filter(function (d) { return d.customer === c.name; })
+        .sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 6);
+      var itemsHtml = items.map(function (d) {
+        return '<div class="mini-row"><span>' + S.dateCN(d.date) + ' · ' + esc(d.note || '送货') + '</span>' +
+          '<b class="num">' + S.fmtMoney(d.amount) + '</b>' +
+          (d.settled ? '<span class="status-pill ok">已收</span>' : '<button type="button" class="btn btn-green btn-sm" data-action="settle" data-id="' + esc(d.id) + '">已收款</button>') +
+        '</div>';
+      }).join('');
+      body += '<div class="profile-detail">' +
+        '<div class="detail-stats"><div><b class="num">' + st.count + '</b><small>笔送货</small></div>' +
+          '<div><b class="num">' + S.fmtMoney(st.total) + '</b><small>累计送货</small></div>' +
+          '<div><b class="num red">' + S.fmtMoney(st.debt) + '</b><small>未收欠款</small></div></div>' +
+        '<div class="card-title" style="margin-top:14px">最近送货</div>' +
+        (itemsHtml || '<p class="field-hint">还没有送货记录。</p>') +
+        '<button type="button" class="card-link" data-action="go-customer-deliveries" data-name="' + esc(c.name) + '">查看这个客户的全部送货 ' + icon('arrow-right') + '</button>' +
+      '</div>';
+    }
+    var foot = '<button type="submit" form="customerForm" class="btn btn-primary btn-lg">保存档案</button>' +
+      (editing ? '<button type="button" class="btn btn-ghost" data-action="customer-add-delivery" data-name="' + esc(c.name) + '">记一笔送货</button>' : '');
+    openSheet({
+      title: editing ? '客户档案 · ' + c.name : '新增客户',
+      sub: editing ? '档案和送货记录按名字自动关联' : '也可以不新增，直接记送货时填名字',
+      body: body, foot: foot,
+      onMount: function (sheet) {
+        var form = $('#customerForm', sheet), err = $('#custError', sheet);
+        var nameEl = $('#custName', sheet);
+        function showErr(msg) { err.textContent = msg; err.hidden = false; }
+        nameEl.addEventListener('input', function () { err.hidden = true; });
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var name = nameEl.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+          if (!name) { showErr('请填写客户名字'); return; }
+          var dup = findProfile('customers', '', name);
+          if (dup && dup !== c) { showErr('已经有这位客户了，请从列表里打开'); return; }
+          snapshot();
+          if (editing) {
+            c.name = name;
+            c.phone = $('#custPhone', sheet).value.trim().slice(0, 20);
+            c.address = $('#custAddress', sheet).value.trim().slice(0, 60);
+            c.note = $('#custNote', sheet).value.trim().slice(0, 80);
+            toast('已保存客户档案');
+          } else {
+            state.customers.push({
+              id: S.uid('c'), name: name,
+              phone: $('#custPhone', sheet).value.trim().slice(0, 20),
+              address: $('#custAddress', sheet).value.trim().slice(0, 60),
+              note: $('#custNote', sheet).value.trim().slice(0, 80),
+              createdAt: nowIso()
+            });
+            toast('已新增客户：' + name);
+          }
+          closeSheet(true);
+          persistAndRender();
+        });
+      }
+    });
+  }
+
+  /** 供应商档案：新建 / 查看 / 修改，并与进货、应付账款联动 */
+  function openSupplierSheet(id, presetName) {
+    var s = findProfile('suppliers', id, presetName);
+    var editing = !!s;
+    var t = getToday();
+    var st = editing ? S.supplierStats(state, s.name, t) : null;
+    var body = '<form id="supplierForm" novalidate autocomplete="off">' +
+      '<div class="field"><div class="field-label"><span>供应商名字</span></div>' +
+        '<input type="text" class="input" id="supName" maxlength="20" value="' + esc(editing ? s.name : (presetName || '')) + '" placeholder="比如：福源批发部" data-autofocus></div>' +
+      '<div class="field"><div class="field-label"><span>联系人</span><small>选填</small></div>' +
+        '<input type="text" class="input" id="supContact" maxlength="20" value="' + esc(editing ? s.contact : '') + '" placeholder="比如：王经理"></div>' +
+      '<div class="field"><div class="field-label"><span>手机号</span><small>选填</small></div>' +
+        '<input type="tel" class="input" id="supPhone" maxlength="20" value="' + esc(editing ? s.phone : '') + '" placeholder="联系电话"></div>' +
+      '<div class="field"><div class="field-label"><span>地址</span><small>选填</small></div>' +
+        '<input type="text" class="input" id="supAddress" maxlength="60" value="' + esc(editing ? s.address : '') + '" placeholder="在哪儿进货"></div>' +
+      '<div class="field"><div class="field-label"><span>备注</span><small>选填</small></div>' +
+        '<input type="text" class="input" id="supNote" maxlength="80" value="' + esc(editing ? s.note : '') + '" placeholder="比如：周一周四送货"></div>' +
+      '<p class="form-error" id="supError" role="alert" hidden></p>' +
+    '</form>';
+    if (editing) {
+      var items = (state.purchases || []).filter(function (p) { return p.supplier === s.name; })
+        .sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 6);
+      var itemsHtml = items.map(function (p) {
+        return '<div class="mini-row"><span>' + S.dateCN(p.date) + ' · ' + esc(p.note || '进货') + '</span>' +
+          '<b class="num">' + S.fmtMoney(p.amount) + '</b>' +
+          (p.paid ? '<span class="status-pill ok">已付</span>' : '<button type="button" class="btn btn-green btn-sm" data-action="pay-purchase" data-id="' + esc(p.id) + '">已付款</button>') +
+        '</div>';
+      }).join('');
+      body += '<div class="profile-detail">' +
+        '<div class="detail-stats"><div><b class="num">' + st.count + '</b><small>笔进货</small></div>' +
+          '<div><b class="num">' + S.fmtMoney(st.total) + '</b><small>累计进货</small></div>' +
+          '<div><b class="num red">' + S.fmtMoney(st.payable) + '</b><small>未付货款</small></div></div>' +
+        '<div class="card-title" style="margin-top:14px">最近进货</div>' +
+        (itemsHtml || '<p class="field-hint">还没有进货记录。</p>') +
+        '<div class="detail-actions">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="supplier-add-purchase" data-name="' + esc(s.name) + '">记一笔进货</button>' +
+          (st.payable > 0 ? '<button type="button" class="btn btn-green btn-sm" data-action="pay-all-supplier" data-name="' + esc(s.name) + '">一键付清 ' + S.fmtMoney(st.payable) + '</button>' : '') +
+        '</div>' +
+      '</div>';
+    }
+    var foot = '<button type="submit" form="supplierForm" class="btn btn-primary btn-lg">保存档案</button>' +
+      (editing ? '<button type="button" class="btn btn-ghost" data-action="supplier-add-purchase" data-name="' + esc(s.name) + '">记一笔进货</button>' : '');
+    openSheet({
+      title: editing ? '供应商档案 · ' + s.name : '新增供应商',
+      sub: editing ? '档案和进货记录按名字自动关联' : '也可以不新增，直接记进货时填名字',
+      body: body, foot: foot,
+      onMount: function (sheet) {
+        var form = $('#supplierForm', sheet), err = $('#supError', sheet);
+        var nameEl = $('#supName', sheet);
+        function showErr(msg) { err.textContent = msg; err.hidden = false; }
+        nameEl.addEventListener('input', function () { err.hidden = true; });
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var name = nameEl.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+          if (!name) { showErr('请填写供应商名字'); return; }
+          var dup = findProfile('suppliers', '', name);
+          if (dup && dup !== s) { showErr('已经有这家供应商了，请从列表里打开'); return; }
+          snapshot();
+          var vals = {
+            contact: $('#supContact', sheet).value.trim().slice(0, 20),
+            phone: $('#supPhone', sheet).value.trim().slice(0, 20),
+            address: $('#supAddress', sheet).value.trim().slice(0, 60),
+            note: $('#supNote', sheet).value.trim().slice(0, 80)
+          };
+          if (editing) {
+            s.name = name;
+            s.contact = vals.contact; s.phone = vals.phone; s.address = vals.address; s.note = vals.note;
+            toast('已保存供应商档案');
+          } else {
+            state.suppliers.push({
+              id: S.uid('s'), name: name, contact: vals.contact, phone: vals.phone,
+              address: vals.address, note: vals.note, createdAt: nowIso()
+            });
+            toast('已新增供应商：' + name);
+          }
+          closeSheet(true);
+          persistAndRender();
+        });
+      }
+    });
+  }
+
+  /** 一键收款 / 一键付款（可撤销） */
+  function settleAllCustomer(name) {
+    var list = (state.deliveries || []).filter(function (d) { return d.customer === name && !d.settled; });
+    if (!list.length) { toast('这位客户没有未收的账'); return; }
+    var amount = list.reduce(function (a, d) { return a + d.amount; }, 0);
+    openConfirm({
+      title: '一键收齐 ' + name + ' 的欠款？',
+      text: '共 ' + list.length + ' 笔，合计 ' + S.fmtMoney(amount) + '，结清日期记为今天。',
+      confirmText: '确认收款',
+      onConfirm: function () {
+        snapshot();
+        list.forEach(function (d) { d.settled = true; d.settleDate = getToday(); });
+        closeSheet(true);
+        persistAndRender();
+        toast('已收 ' + S.fmtMoney(amount) + '（' + name + '）· 计入今天的外送收款', { actions: [{ label: '撤销', fn: undoLast }] });
+      }
+    });
+  }
+
+  function payAllSupplier(name) {
+    var list = (state.purchases || []).filter(function (p) { return p.supplier === name && !p.paid; });
+    if (!list.length) { toast('这家供应商没有未付的货款'); return; }
+    var amount = list.reduce(function (a, p) { return a + p.amount; }, 0);
+    openConfirm({
+      title: '一键付清 ' + name + ' 的货款？',
+      text: '共 ' + list.length + ' 笔，合计 ' + S.fmtMoney(amount) + '，付款日期记为今天。',
+      confirmText: '确认付款',
+      onConfirm: function () {
+        snapshot();
+        list.forEach(function (p) { p.paid = true; p.payDate = getToday(); });
+        closeSheet(true);
+        persistAndRender();
+        toast('已付 ' + S.fmtMoney(amount) + '（' + name + '）', { actions: [{ label: '撤销', fn: undoLast }] });
+      }
+    });
+  }
+
+  /** 记进货 / 改进货 */
+  function openPurchaseSheet(id, presetSupplier) {
+    var t = getToday();
+    var editing = id ? findPurchase(id) : null;
+    var names = S.supplierProfiles(state, t).map(function (s) { return s.name; });
+    var wasPaid = editing ? editing.paid : false;
+    var initPayDate = editing && editing.paid && editing.payDate ? editing.payDate : t;
+    var body = '<form id="purchaseForm" novalidate autocomplete="off">' +
+      '<div class="field"><div class="field-label"><span>哪家供应商</span>' + (names.length ? '<small>点名字可直接填</small>' : '') + '</div>' +
+        '<input type="text" class="input" id="purSupplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(editing ? editing.supplier : (presetSupplier || '')) + '" data-autofocus list="supplierDatalist">' +
+        '<datalist id="supplierDatalist">' + names.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('') + '</datalist>' +
+        (names.length ? '<div class="chips" id="supplierChips">' + names.slice(0, 8).map(function (n) {
+          return '<button type="button" class="chip-btn" data-chip-supplier="' + esc(n) + '">' + esc(n) + '</button>';
+        }).join('') + '</div>' : '') +
+      '</div>' +
+      '<div class="field"><div class="field-label"><span>进货金额</span><small>这次一共花了多少钱</small></div>' +
+        '<div class="amount-box"><span class="cur">¥</span><input type="text" id="purAmount" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(editing ? S.fmtInput(editing.amount) : '') + '" aria-label="进货金额"></div></div>' +
+      '<div class="field"><div class="field-label"><span>进货日期</span>' +
+        '<button type="button" class="pill-btn" data-pur-quick="' + t + '">今天</button></div>' +
+        '<input type="date" class="input input-date" id="purDate" value="' + (editing ? editing.date : t) + '" max="' + t + '"></div>' +
+      '<div class="field"><div class="field-label"><span>货款付了吗</span><small>没付就自动记到应付货款</small></div>' +
+        '<div class="choice-row" id="paidChoice" role="group" aria-label="是否付款">' +
+          '<button type="button" class="choice' + (wasPaid ? '' : ' on') + '" data-value="unpaid">未付款</button>' +
+          '<button type="button" class="choice' + (wasPaid ? ' on' : '') + '" data-value="paid">已付款</button>' +
+        '</div>' +
+        '<div class="settle-date-wrap" id="payDateWrap"' + (wasPaid ? '' : ' hidden') + '>' +
+          '<div class="field-label"><span>付款日期</span></div>' +
+          '<input type="date" class="input input-date" id="purPayDate" value="' + esc(initPayDate) + '" max="' + t + '"></div>' +
+      '</div>' +
+      '<div class="field"><div class="field-label"><span>备注</span><small>选填，记一下进了什么货</small></div>' +
+        '<input type="text" class="input" id="purNote" maxlength="60" placeholder="比如：大米 10 袋、油 4 桶" value="' + esc(editing ? editing.note : '') + '"></div>' +
+      '<p class="form-error" id="purError" role="alert" hidden></p>' +
+    '</form>';
+    var foot = '<button type="submit" form="purchaseForm" class="btn btn-primary btn-lg" id="purSubmit">' + (editing ? '保存修改' : '保存') + '</button>' +
+      (editing ? '<button type="button" class="link-danger" id="purDelete">删除这笔进货</button>' : '');
+    openSheet({
+      title: editing ? '修改进货记录' : '记一笔进货',
+      sub: editing ? '改好后点保存，应付货款会自动更新' : '没付款就选“未付款”，会自动记进应付货款',
+      body: body, foot: foot,
+      onMount: function (sheet) {
+        var supplierInput = $('#purSupplier', sheet), amountInput = $('#purAmount', sheet);
+        var dateInput = $('#purDate', sheet), payWrap = $('#payDateWrap', sheet), payInput = $('#purPayDate', sheet);
+        var noteInput = $('#purNote', sheet), errEl = $('#purError', sheet), delBtn = $('#purDelete', sheet);
+        var form = $('#purchaseForm', sheet), choices = $$('.choice', sheet);
+        var paid = wasPaid, armed = false, armTimer = null;
+        function clearErr() { errEl.hidden = true; errEl.textContent = ''; }
+        function showErr(msg, focusEl) {
+          errEl.textContent = msg; errEl.hidden = false;
+          errEl.classList.remove('shake'); void errEl.offsetWidth; errEl.classList.add('shake');
+          if (focusEl) { try { focusEl.focus(); } catch (e) {} }
+        }
+        function setPaid(val) {
+          paid = val === 'paid';
+          choices.forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-value') === (paid ? 'paid' : 'unpaid')); });
+          payWrap.hidden = !paid;
+          if (paid && !payInput.value) payInput.value = dateInput.value || t;
+          clearErr();
+        }
+        function resetArm() {
+          armed = false;
+          if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+          if (delBtn) { delBtn.classList.remove('armed'); delBtn.textContent = '删除这笔进货记录'; }
+        }
+        $$('[data-chip-supplier]', sheet).forEach(function (b) {
+          b.addEventListener('click', function () {
+            supplierInput.value = b.getAttribute('data-chip-supplier');
+            clearErr();
+            if (isFinePointer) { try { amountInput.focus(); } catch (e) {} }
+          });
+        });
+        $('[data-pur-quick]', sheet).addEventListener('click', function () { dateInput.value = t; clearErr(); });
+        dateInput.addEventListener('change', function () { if (paid) payInput.value = dateInput.value || t; clearErr(); });
+        choices.forEach(function (b) { b.addEventListener('click', function () { setPaid(b.getAttribute('data-value')); }); });
+        [supplierInput, amountInput, noteInput].forEach(function (i) { i.addEventListener('input', clearErr); });
+
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var supplier = supplierInput.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+          if (!supplier) { showErr('请填写供应商名字', supplierInput); return; }
+          var amount = S.parseAmount(amountInput.value);
+          if (isNaN(amount) || amount <= 0) { showErr('请填写进货金额，要大于 0', amountInput); return; }
+          if (amount > 99999999) { showErr('金额太大了，请检查是不是多输了几个 0', amountInput); return; }
+          var dv = dateInput.value;
+          if (!S.isValidYMD(dv)) { showErr('请选择进货日期', dateInput); return; }
+          var payDate = '';
+          if (paid) {
+            payDate = payInput.value;
+            if (!S.isValidYMD(payDate)) { showErr('请选择付款日期', payInput); return; }
+          }
+          var note = noteInput.value.trim().slice(0, 60);
+          snapshot();
+          ensureProfile('supplier', supplier);
+          var msg;
+          if (editing) {
+            editing.supplier = supplier; editing.amount = amount; editing.date = dv;
+            editing.paid = paid; editing.payDate = paid ? payDate : ''; editing.note = note;
+            msg = '已保存：' + supplier + ' ' + S.fmtMoney(amount);
+          } else {
+            state.purchases.push({
+              id: S.uid('p'), date: dv, supplier: supplier, amount: amount,
+              paid: paid, payDate: paid ? payDate : '', note: note, createdAt: nowIso()
+            });
+            msg = paid ? '已记下进货 ' + S.fmtMoney(amount) : '已记下：欠 ' + supplier + ' ' + S.fmtMoney(amount) + ' 货款';
+          }
+          ui.supplierStatus = 'all'; ui.supplierLimit = 30;
+          closeSheet(true);
+          persistAndRender();
+          toast(msg, { actions: [{ label: '撤销', fn: undoLast }] });
+        });
+
+        if (delBtn) {
+          delBtn.addEventListener('click', function () {
+            if (!editing) return;
+            if (!armed) {
+              armed = true; delBtn.classList.add('armed');
+              delBtn.textContent = '再点一次，确认删除这笔进货';
+              armTimer = setTimeout(resetArm, 4000);
+              return;
+            }
+            clearTimeout(armTimer);
+            snapshot();
+            var idx = -1;
+            for (var i = 0; i < state.purchases.length; i++) {
+              if (state.purchases[i].id === editing.id) { idx = i; break; }
+            }
+            if (idx >= 0) state.purchases.splice(idx, 1);
+            closeSheet(true);
+            persistAndRender();
+            toast('已删除 ' + editing.supplier + ' 的这笔进货', { actions: [{ label: '撤销', fn: undoLast }] });
+          });
+        }
+      }
+    });
+  }
+
+  function payPurchase(id) {
+    var p = findPurchase(id);
+    if (!p || p.paid) return;
+    snapshot();
+    p.paid = true;
+    p.payDate = getToday();
+    persistAndRender();
+    toast('已付款 ' + S.fmtMoney(p.amount) + '（' + p.supplier + '）· 记在今天', {
+      actions: [{ label: '撤销', fn: undoLast }, { label: '改日期', fn: function () { openPurchaseSheet(id); } }]
+    });
   }
 
   /* ============================================================
@@ -1248,6 +1843,48 @@
       '</form>' +
     '</section>';
 
+    var cloud = window.SMCloud;
+    var cloudCard = '';
+    if (cloud && cloud.isConfigured()) {
+      var user = cloud.getUser();
+      if (user) {
+        var email = String(user.email || '已登录账号');
+        cloudCard = '<section class="card">' +
+          '<div class="card-head"><div><h3 class="card-title">云端备份</h3><p class="card-desc">登录后在手机和电脑上打开，账本自动保持一致</p></div></div>' +
+          '<div class="backup-status ' + cloud.statusClass() + '">' + icon('shield') + '<span>已登录：' + esc(email) + '</span></div>' +
+          '<p class="field-hint">同步状态：<b id="cloudStatus">' + esc(cloud.statusText()) + '</b></p>' +
+          '<div class="backup-grid">' +
+            '<button type="button" class="backup-btn" data-action="cloud-sync"><span class="backup-btn-ico">' + icon('download') + '</span><span class="backup-btn-text"><b>立即同步</b><small>把本机账本传到云端</small></span></button>' +
+            '<button type="button" class="backup-btn" data-action="cloud-signout"><span class="backup-btn-ico green">' + icon('undo') + '</span><span class="backup-btn-text"><b>退出登录</b><small>退出后只保存在本机</small></span></button>' +
+          '</div>' +
+        '</section>';
+      } else {
+        cloudCard = '<section class="card">' +
+          '<div class="card-head"><div><h3 class="card-title">云端备份</h3><p class="card-desc">注册并登录后，账本会自动上传到云端</p></div></div>' +
+          '<form class="settings-form" id="cloudForm" autocomplete="on">' +
+            '<input type="hidden" id="cloudMode" value="signin">' +
+            '<div class="settings-row">' +
+              '<input type="email" class="input" id="cloudEmail" placeholder="邮箱地址" autocomplete="email" aria-label="邮箱地址" required>' +
+              '<input type="password" class="input" id="cloudPassword" placeholder="密码（至少 6 位）" autocomplete="current-password" aria-label="密码" required>' +
+            '</div>' +
+            '<div class="settings-row">' +
+              '<button type="submit" class="btn btn-primary" data-action="cloud-mode" data-cloud-mode="signin">登录</button>' +
+              '<button type="submit" class="btn btn-ghost" data-action="cloud-mode" data-cloud-mode="signup">注册新账号</button>' +
+            '</div>' +
+            '<p class="field-hint">注册后去邮箱点一下确认链接，再回来登录。可以不登录，直接在本机记账；不登录时数据不会上传。</p>' +
+          '</form>' +
+        '</section>';
+      }
+    }
+
+    var moduleCard = '<section class="card">' +
+      '<div class="card-head"><div><h3 class="card-title">客户与供应商</h3><p class="card-desc">客户欠款、供应商货款，都能单独管理</p></div></div>' +
+      '<div class="backup-grid">' +
+        '<button type="button" class="backup-btn" data-action="go-customers"><span class="backup-btn-ico blue">' + icon('users') + '</span><span class="backup-btn-text"><b>客户管理</b><small>' + S.customerProfiles(state, t).length + ' 位客户 · 欠款 ' + S.fmtMoney(S.debtSummary(state, t).total) + '</small></span></button>' +
+        '<button type="button" class="backup-btn" data-action="go-suppliers"><span class="backup-btn-ico green">' + icon('box') + '</span><span class="backup-btn-text"><b>供应商与进货</b><small>' + S.supplierProfiles(state, t).length + ' 家 · 未付 ' + S.fmtMoney(S.payablesSummary(state, t).total) + '</small></span></button>' +
+      '</div>' +
+    '</section>';
+
     var backupCard = '<section class="card">' +
       '<div class="card-head"><div><h3 class="card-title">数据备份</h3><p class="card-desc">换手机、清理浏览器之前，一定要先导出备份</p></div></div>' +
       '<div class="backup-status ' + backupCls + '">' + icon(backupIco) + '<span>' + backupText + '</span></div>' +
@@ -1256,14 +1893,15 @@
         '<button type="button" class="backup-btn" data-action="backup-import"><span class="backup-btn-ico green">' + icon('upload') + '</span><span class="backup-btn-text"><b>导入备份</b><small>从文件恢复账本</small></span></button>' +
         '<button type="button" class="backup-btn" data-action="csv-deliveries"><span class="backup-btn-ico blue">' + icon('table') + '</span><span class="backup-btn-text"><b>导出送货表格</b><small>Excel 可打开</small></span></button>' +
         '<button type="button" class="backup-btn" data-action="csv-daily"><span class="backup-btn-ico gold">' + icon('table') + '</span><span class="backup-btn-text"><b>导出收入表格</b><small>Excel 可打开</small></span></button>' +
+        '<button type="button" class="backup-btn" data-action="csv-purchases"><span class="backup-btn-ico blue">' + icon('table') + '</span><span class="backup-btn-text"><b>导出进货表格</b><small>Excel 可打开</small></span></button>' +
       '</div>' +
-      '<p class="backup-note"><b>为什么要导出？</b> 账本只保存在这台设备的浏览器里，不会上传到网上。清理浏览器数据、换手机或换电脑前，先点“导出备份”把文件存到微信收藏或电脑；到新设备打开本网页，点“导入备份”就能恢复。</p>' +
+      '<p class="backup-note"><b>为什么要导出？</b> 没登录时账本只在这台设备的浏览器里，不会上传；登录后会同步到云端。建议仍然定期导出一份：换手机、清理浏览器前，先点“导出备份”把文件存好，到新设备打开本网页点“导入备份”就能恢复。</p>' +
     '</section>';
 
     var helpCard = '<section class="card">' +
       '<div class="card-head"><div><h3 class="card-title">使用帮助</h3><p class="card-desc">点问题就能展开看答案</p></div></div>' +
       '<div class="help-list">' +
-        '<details class="faq" open><summary><span class="q">问</span>怎么记每天的营业收入？' + icon('chev-down') + '</summary><div class="faq-body">点底部中间的“＋ 记一笔”或首页的“记今日收入”，填<b>门店收入</b>（柜台卖货一共收了多少钱），其他收入和备注选填，保存即可。一天只记一条，记错了在“每日收入”列表里点那一天就能改。</div></details>' +
+        '<details class="faq" open><summary><span class="q">问</span>怎么记每天的营业收入？' + icon('chev-down') + '</summary><div class="faq-body">点底部中间的“＋ 记一笔”或首页的“记今日收入”，把<b>现金、微信收款、支付宝收款</b>分别填上（没有的留空），门店合计会自动算出来；其他收入和备注选填，保存即可。一天只记一条，记错了在“每日收入”列表里点那一天就能改。</div></details>' +
         '<details class="faq"><summary><span class="q">问</span>送出去的货怎么记？' + icon('chev-down') + '</summary><div class="faq-body">在“送货”页点“记送货”，填客户名和金额。当时没给钱就选<b>未结清</b>；给清了就选<b>已结清</b>并确认结清日期。以后收到钱时，在送货卡片或“欠款”页点一下“已收款”就行。</div></details>' +
         '<details class="faq"><summary><span class="q">问</span>“外送收款”为什么不用自己填？' + icon('chev-down') + '</summary><div class="faq-body">规则和您原来的表格一样：<b>收到的钱记到结清当天</b>。把一笔送货标成“已结清”并选好结清日期后，这笔钱会自动算进那天的“外送收款”，同时减少欠款，不会重复也不会漏。</div></details>' +
         '<details class="faq"><summary><span class="q">问</span>欠款汇总和图表是怎么算的？' + icon('chev-down') + '</summary><div class="faq-body">所有“未结清”的送货会自动按客户加总，并按欠款天数分成 30 天内、31–60 天、60 天以上。总览里的趋势图和收入构成，则按天、按月自动汇总门店收入、其他收入和外送收款。</div></details>' +
@@ -1282,10 +1920,10 @@
     return '<div class="page">' +
       '<div class="page-head"><div><h1 class="page-title">更多设置</h1><p class="page-sub">店名、备份和使用帮助都在这里</p></div></div>' +
       '<div class="more-grid">' +
-        '<div class="more-col">' + shopCard + backupCard + '</div>' +
+        '<div class="more-col">' + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · 数据只保存在本机 · 不用联网也能记 · v1.0' +
+      '<p class="about-line">我家超市账本 · 登录后可云端同步 · 不用联网也能记 · v1.1' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';
@@ -1298,6 +1936,7 @@
   function openAddMenu() {
     var t = getToday();
     var debt = S.debtSummary(state, t);
+    var pay = S.payablesSummary(state, t);
     var existing = S.getDaily(state, t);
     function opt(type, color, ico, title, desc) {
       return '<button type="button" class="add-option" data-add="' + type + '">' +
@@ -1310,6 +1949,8 @@
       opt('income', 'orange', 'wallet', existing ? '改今天的收入' : '记今天收入', '门店卖了多少钱，半分钟记好') +
       opt('delivery', 'blue', 'truck', '记一笔送货', '送出去的货，没给钱就选“未结清”') +
       (debt.total > 0 ? opt('collect', 'green', 'coins', '收一笔欠款', debt.customers + ' 位客户还欠 ' + S.fmtMoney(debt.total)) : '') +
+      opt('purchase', 'gold', 'box', '记一笔进货', '进了多少货，没付钱就选“未付款”') +
+      (pay.total > 0 ? opt('pay', 'green', 'box', '付一笔货款', pay.suppliers + ' 家还欠 ' + S.fmtMoney(pay.total)) : '') +
     '</div>';
     openSheet({
       title: '记一笔', sub: '今天要记什么？', body: body,
@@ -1320,7 +1961,12 @@
             closeSheet(true);
             if (type === 'income') openIncomeSheet(t);
             else if (type === 'delivery') openDeliverySheet();
-            else {
+            else if (type === 'purchase') openPurchaseSheet();
+            else if (type === 'pay') {
+              ui.supplierTab = 'purchases'; ui.supplierStatus = 'unpaid';
+              navigate('suppliers');
+              toast('点“已付款”，或者在供应商档案里一键付清');
+            } else {
               navigate('debts');
               toast('点开欠款的客户，再点那笔的“已收款”就行');
             }
@@ -1351,8 +1997,13 @@
         '<div class="date-notice" id="incomeNotice" hidden></div>' +
       '</div>' +
       '<div class="field">' +
-        '<div class="field-label"><span>门店收入</span><small>柜台卖货一共收了多少钱</small></div>' +
-        '<div class="amount-box"><span class="cur">¥</span><input type="text" name="store" id="incomeStore" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(rec0 && rec0.store ? S.fmtInput(rec0.store) : '') + '" aria-label="门店收入" data-autofocus></div>' +
+        '<div class="field-label"><span>门店收入</span><small>按收款方式分别填，合计自动算</small></div>' +
+        '<div class="pay-grid">' +
+          '<label class="pay-item"><span>现金</span><div class="amount-box amount-box-sm"><span class="cur">¥</span><input type="text" id="incomeCash" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(rec0 && (rec0.cash || (!rec0.wechat && !rec0.alipay && rec0.store)) ? S.fmtInput(rec0.cash || ((!rec0.wechat && !rec0.alipay) ? rec0.store : 0)) : '') + '" aria-label="现金收款" data-autofocus></div></label>' +
+          '<label class="pay-item"><span>微信收款</span><div class="amount-box amount-box-sm"><span class="cur">¥</span><input type="text" id="incomeWechat" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(rec0 && rec0.wechat ? S.fmtInput(rec0.wechat) : '') + '" aria-label="微信收款"></div></label>' +
+          '<label class="pay-item"><span>支付宝收款</span><div class="amount-box amount-box-sm"><span class="cur">¥</span><input type="text" id="incomeAlipay" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(rec0 && rec0.alipay ? S.fmtInput(rec0.alipay) : '') + '" aria-label="支付宝收款"></div></label>' +
+        '</div>' +
+        '<p class="field-hint store-sum" id="incomeStoreSum">门店合计 ¥0.00</p>' +
       '</div>' +
       '<div class="field">' +
         '<div class="field-label"><span>其他收入</span><small>选填，比如卖纸箱、瓶子</small></div>' +
@@ -1375,7 +2026,10 @@
       body: body, foot: foot,
       onMount: function (sheet) {
         var dateInput = $('#incomeDate', sheet);
-        var storeInput = $('#incomeStore', sheet);
+        var cashInput = $('#incomeCash', sheet);
+        var wechatInput = $('#incomeWechat', sheet);
+        var alipayInput = $('#incomeAlipay', sheet);
+        var storeSumEl = $('#incomeStoreSum', sheet);
         var otherInput = $('#incomeOther', sheet);
         var noteInput = $('#incomeNote', sheet);
         var autoBox = $('#incomeAuto', sheet);
@@ -1431,12 +2085,24 @@
         }
 
         function loadRec(rec) {
-          storeInput.value = rec && rec.store ? S.fmtInput(rec.store) : '';
+          cashInput.value = rec && rec.cash ? S.fmtInput(rec.cash) : '';
+          wechatInput.value = rec && rec.wechat ? S.fmtInput(rec.wechat) : '';
+          alipayInput.value = rec && rec.alipay ? S.fmtInput(rec.alipay) : '';
           otherInput.value = rec && rec.other ? S.fmtInput(rec.other) : '';
           noteInput.value = rec && rec.note ? rec.note : '';
+          refreshStoreSum();
         }
 
         function clearErr() { errEl.hidden = true; errEl.textContent = ''; }
+
+        function refreshStoreSum() {
+          var sum = 0;
+          [cashInput, wechatInput, alipayInput].forEach(function (inp) {
+            var v = S.parseAmount(inp.value);
+            if (!isNaN(v) && v > 0) sum += v;
+          });
+          if (storeSumEl) storeSumEl.textContent = '门店合计 ' + S.fmtMoney(sum);
+        }
 
         function showErr(msg, focusEl) {
           errEl.textContent = msg;
@@ -1485,6 +2151,7 @@
         refreshQuickBtns();
         refreshAuto();
         refreshMode();
+        refreshStoreSum();
 
         $$('[data-quick-date]', sheet).forEach(function (b) {
           b.addEventListener('click', function () {
@@ -1493,27 +2160,43 @@
           });
         });
         dateInput.addEventListener('change', handleDateChange);
-        [storeInput, otherInput, noteInput].forEach(function (inp) {
-          inp.addEventListener('input', function () { clearErr(); });
+        [cashInput, wechatInput, alipayInput, otherInput, noteInput].forEach(function (inp) {
+          inp.addEventListener('input', function () { clearErr(); refreshStoreSum(); });
         });
 
         form.addEventListener('submit', function (e) {
           e.preventDefault();
           var dv = dateInput.value;
           if (!S.isValidYMD(dv)) { showErr('请先选好日期'); return; }
-          var storeRaw = storeInput.value.trim();
+          var channels = [
+            { name: '现金', input: cashInput },
+            { name: '微信收款', input: wechatInput },
+            { name: '支付宝收款', input: alipayInput }
+          ];
+          var cash = 0, wechat = 0, alipay = 0;
+          for (var ci = 0; ci < channels.length; ci++) {
+            var vRaw = channels[ci].input.value.trim();
+            var v = vRaw === '' ? 0 : S.parseAmount(vRaw);
+            if (isNaN(v) || v < 0) {
+              showErr(channels[ci].name + '的金额没看懂，请只填数字，比如 1280 或 1280.5', channels[ci].input);
+              return;
+            }
+            if (ci === 0) cash = v; else if (ci === 1) wechat = v; else alipay = v;
+          }
+          var store = S.round2(cash + wechat + alipay);
           var otherRaw = otherInput.value.trim();
-          var store = storeRaw === '' ? 0 : S.parseAmount(storeRaw);
-          if (isNaN(store)) { showErr('门店收入的金额没看懂，请只填数字，比如 1280 或 1280.5', storeInput); return; }
           var other = otherRaw === '' ? 0 : S.parseAmount(otherRaw);
-          if (isNaN(other)) { showErr('其他收入的金额没看懂，请只填数字', otherInput); return; }
-          if (store + other <= 0) { showErr('请先填写门店收入（没有其他收入的话不用填）', storeInput); return; }
-          if (store + other > 99999999) { showErr('金额太大了，请检查一下是不是多输了几个 0', storeInput); return; }
+          if (isNaN(other) || other < 0) { showErr('其他收入的金额没看懂，请只填数字', otherInput); return; }
+          if (store + other <= 0) { showErr('请至少填写一项收款金额（现金、微信或支付宝）', cashInput); return; }
+          if (store + other > 99999999) { showErr('金额太大了，请检查一下是不是多输了几个 0', cashInput); return; }
 
           snapshot();
           if (editingDate && editingDate !== dv) delete state.daily[editingDate];
           state.daily[dv] = {
-            store: S.round2(store),
+            cash: S.round2(cash),
+            wechat: S.round2(wechat),
+            alipay: S.round2(alipay),
+            store: store,
             other: S.round2(other),
             note: noteInput.value.trim().slice(0, 60),
             updatedAt: nowIso()
@@ -1554,7 +2237,7 @@
    * 13. 记送货 / 改送货
    * ============================================================ */
 
-  function openDeliverySheet(id) {
+  function openDeliverySheet(id, presetCustomer) {
     var t = getToday();
     var editing = id ? findDelivery(id) : null;
     var suggestions = S.customerSuggestions(state, 8);
@@ -1564,7 +2247,7 @@
     var body = '<form id="deliveryForm" novalidate autocomplete="off">' +
       '<div class="field">' +
         '<div class="field-label"><span>送给谁</span>' + (suggestions.length ? '<small>点名字可直接填</small>' : '') + '</div>' +
-        '<input type="text" class="input" id="delCustomer" maxlength="20" autocomplete="off" placeholder="客户名字，比如：李记饭店" value="' + esc(editing ? editing.customer : '') + '" data-autofocus list="customerDatalist">' +
+        '<input type="text" class="input" id="delCustomer" maxlength="20" autocomplete="off" placeholder="客户名字，比如：李记饭店" value="' + esc(editing ? editing.customer : (presetCustomer || '')) + '" data-autofocus list="customerDatalist">' +
         '<datalist id="customerDatalist">' + suggestions.map(function (s) { return '<option value="' + esc(s.name) + '"></option>'; }).join('') + '</datalist>' +
         (suggestions.length ? '<div class="chips" id="customerChips">' + suggestions.map(function (s) {
           return '<button type="button" class="chip-btn" data-chip-name="' + esc(s.name) + '">' + esc(s.name) + '</button>';
@@ -1716,6 +2399,7 @@
           var note = noteInput.value.trim().slice(0, 60);
 
           snapshot();
+          ensureProfile('customer', customer);
           var msg;
           if (editing) {
             var prevSettled = editing.settled;
@@ -1853,6 +2537,12 @@
     toast('收入表格已导出，可以用 Excel 或 WPS 打开');
   }
 
+  function exportCsvPurchases() {
+    if (!(state.purchases || []).length) { toast('还没有进货记录，先记几笔再导出吧', { type: 'error' }); return; }
+    downloadFile('进货记录_' + getToday() + '.csv', S.csvPurchases(state), 'text/csv;charset=utf-8');
+    toast('进货表格已导出，可以用 Excel 或 WPS 打开');
+  }
+
   function handleImportFile(file) {
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) { toast('文件太大了，不像是账本备份', { type: 'error' }); return; }
@@ -1918,6 +2608,45 @@
   /* ============================================================
    * 15. 全局事件
    * ============================================================ */
+
+  function onCloudStatus() {
+    var el = $('#cloudStatus');
+    if (!el || !window.SMCloud) return;
+    el.textContent = SMCloud.statusText();
+    var box = el.closest('.backup-status');
+    if (box) box.className = 'backup-status ' + SMCloud.statusClass();
+  }
+
+  function handleCloudSync() {
+    var cloud = window.SMCloud;
+    if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
+    if (!cloud.getUser()) { toast('请先登录云端账号', { type: 'error' }); return; }
+    cloud.syncNow().then(function () {
+      toast('已同步到云端');
+      onCloudStatus();
+    }).catch(function (err) {
+      toast((err && err.message) || '同步失败', { type: 'error' });
+    });
+  }
+
+  function handleCloudSignOut() {
+    var cloud = window.SMCloud;
+    if (!cloud || !cloud.getUser()) return;
+    openConfirm({
+      title: '退出云端登录？',
+      text: '退出后账本仍留在这台设备上，只是不再自动上传。下次登录会自动同步。',
+      confirmText: '退出登录',
+      danger: true,
+      onConfirm: function () {
+        cloud.signOut().then(function () {
+          toast('已退出登录');
+          renderPage();
+        }).catch(function (err) {
+          toast((err && err.message) || '退出失败', { type: 'error' });
+        });
+      }
+    });
+  }
 
   function onClick(e) {
     if (e.target.closest('[data-sheet-backdrop]') || e.target.closest('[data-sheet-close]')) {
@@ -1989,6 +2718,40 @@
         renderPage();
         break;
       }
+      case 'go-customers': navigate('customers'); break;
+      case 'go-suppliers': navigate('suppliers'); break;
+      case 'add-customer': openCustomerSheet(); break;
+      case 'add-supplier': openSupplierSheet(); break;
+      case 'add-purchase': openPurchaseSheet(); break;
+      case 'open-customer': openCustomerSheet(el.getAttribute('data-id'), el.getAttribute('data-name')); break;
+      case 'open-customer-by-name': openCustomerSheet('', el.getAttribute('data-name')); break;
+      case 'open-supplier': openSupplierSheet(el.getAttribute('data-id'), el.getAttribute('data-name')); break;
+      case 'edit-purchase': openPurchaseSheet(el.getAttribute('data-id')); break;
+      case 'pay-purchase': payPurchase(el.getAttribute('data-id')); break;
+      case 'pay-all-supplier': payAllSupplier(el.getAttribute('data-name')); break;
+      case 'settle-all-customer': settleAllCustomer(el.getAttribute('data-name')); break;
+      case 'customer-add-delivery': closeSheet(true); openDeliverySheet(null, el.getAttribute('data-name')); break;
+      case 'supplier-add-purchase': closeSheet(true); openPurchaseSheet(null, el.getAttribute('data-name')); break;
+      case 'go-customer-deliveries': {
+        var nm = el.getAttribute('data-name') || '';
+        ui.deliveryKeyword = nm; ui.deliveryStatus = 'all'; ui.deliveryMonth = 'all'; ui.deliveryLimit = 30;
+        closeSheet(true);
+        navigate('deliveries');
+        break;
+      }
+      case 'supplier-tab': ui.supplierTab = el.getAttribute('data-tab') || 'suppliers'; renderPage(); break;
+      case 'supplier-status': ui.supplierStatus = el.getAttribute('data-status') || 'all'; ui.supplierLimit = 30; renderPage(); break;
+      case 'supplier-more': ui.supplierLimit = (ui.supplierLimit || 30) + 30; renderPage(); break;
+      case 'customer-search-clear': ui.customerKeyword = ''; renderPage(); break;
+      case 'supplier-search-clear': ui.supplierKeyword = ''; renderPage(); break;
+      case 'csv-purchases': exportCsvPurchases(); break;
+      case 'cloud-mode': {
+        var modeEl = $('#cloudMode');
+        if (modeEl) modeEl.value = el.getAttribute('data-cloud-mode') || 'signin';
+        break;
+      }
+      case 'cloud-sync': handleCloudSync(); break;
+      case 'cloud-signout': handleCloudSignOut(); break;
       case 'backup-export': exportBackup(); break;
       case 'backup-import': {
         var fi = $('#importFile');
@@ -2012,6 +2775,20 @@
       if (box) box.innerHTML = renderDeliveryResults();
       var clr = document.querySelector('[data-action="delivery-search-clear"]');
       if (clr) clr.hidden = !t.value;
+    }
+    if (t.matches('[data-customer-search]')) {
+      ui.customerKeyword = t.value;
+      var cb = document.getElementById('customerList');
+      if (cb) cb.innerHTML = customerRowsHTML(filteredCustomers());
+      var cc = document.querySelector('[data-action="customer-search-clear"]');
+      if (cc) cc.hidden = !t.value;
+    }
+    if (t.matches('[data-supplier-search]')) {
+      ui.supplierKeyword = t.value;
+      var sb = document.getElementById('supplierList');
+      if (sb) sb.innerHTML = ui.supplierTab === 'purchases' ? purchaseRowsHTML(filteredPurchases()) : supplierRowsHTML(filteredSuppliers());
+      var sc = document.querySelector('[data-action="supplier-search-clear"]');
+      if (sc) sc.hidden = !t.value;
     }
   }
 
@@ -2037,6 +2814,33 @@
       state.shopName = name;
       persistAndRender();
       toast('店名已改成“' + name + '”', { actions: [{ label: '撤销', fn: undoLast }] });
+    }
+    if (e.target && e.target.id === 'cloudForm') {
+      e.preventDefault();
+      var cloud = window.SMCloud;
+      if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
+      var emailEl = $('#cloudEmail'), pwEl = $('#cloudPassword');
+      var email = emailEl ? emailEl.value.trim() : '';
+      var password = pwEl ? pwEl.value : '';
+      if (!email || !password) { toast('请填写邮箱和密码', { type: 'error' }); return; }
+      if (password.length < 6) { toast('密码至少 6 位', { type: 'error' }); return; }
+      var modeEl = $('#cloudMode');
+      var mode = modeEl ? modeEl.value : 'signin';
+      var btn = e.submitter || (document.activeElement && document.activeElement.closest ? document.activeElement.closest('button[type="submit"]') : null);
+      if (btn) btn.disabled = true;
+      var task = mode === 'signup' ? cloud.signUp(email, password) : cloud.signIn(email, password);
+      task.then(function (res) {
+        if (res && res.needsConfirmation) {
+          toast('注册成功！请去邮箱点一下确认链接，然后回来登录', { duration: 8000 });
+        } else {
+          toast('登录成功，正在同步账本…');
+          renderPage();
+        }
+      }).catch(function (err) {
+        toast((err && err.message) || '操作失败，请稍后再试', { type: 'error', duration: 5000 });
+      }).then(function () {
+        if (btn) btn.disabled = false;
+      });
     }
   }
 
@@ -2110,6 +2914,25 @@
       route = currentRoute();
       renderPage();
       showWelcome();
+    }
+
+    if (window.SMCloud && SMCloud.isConfigured()) {
+      SMCloud.init({
+        getState: function () {
+          return isDemo ? (realState || S.emptyState(nowIso())) : state;
+        },
+        setState: function (next) {
+          realState = next;
+          state = next;
+          isDemo = false;
+          S.saveState(state);
+          hideWelcome();
+          hideDemoBanner();
+          resetUiAfterDataChange();
+          renderPage();
+        },
+        onStatus: onCloudStatus
+      });
     }
   }
 

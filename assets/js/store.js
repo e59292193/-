@@ -202,7 +202,10 @@
       updatedAt: ts,
       lastBackupAt: '',
       deliveries: [],
-      daily: {}
+      daily: {},
+      customers: [],
+      suppliers: [],
+      purchases: []
     };
   }
 
@@ -267,16 +270,84 @@
       Object.keys(raw.daily).forEach(function (ymd) {
         var rec = raw.daily[ymd];
         if (!isValidYMD(ymd) || !rec || typeof rec !== 'object') return;
+        var cash = toAmount(rec.cash);
+        var wechat = toAmount(rec.wechat);
+        var alipay = toAmount(rec.alipay);
         var store = toAmount(rec.store);
+        // 兼容旧备份：以前只有一个“门店收入”，现在默认归到现金
+        if (cash + wechat + alipay <= 0 && store > 0) {
+          cash = store; wechat = 0; alipay = 0;
+        }
+        store = round2(cash + wechat + alipay);
         var other = toAmount(rec.other);
         var note = typeof rec.note === 'string' ? rec.note.trim().slice(0, 120) : '';
         if (store <= 0 && other <= 0 && !note) return;
         s.daily[ymd] = {
+          cash: cash,
+          wechat: wechat,
+          alipay: alipay,
           store: store,
           other: other,
           note: note,
           updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : new Date().toISOString()
         };
+      });
+    }
+
+    // 客户 / 供应商档案（按名字去重）
+    function normalizeProfiles(list, kind, seen) {
+      var out = [];
+      if (!Array.isArray(list)) return out;
+      var names = {};
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        if (!p || typeof p !== 'object') continue;
+        var name = typeof p.name === 'string' ? p.name.trim().slice(0, 30) : '';
+        if (!name || names[name]) continue;
+        names[name] = true;
+        var id = typeof p.id === 'string' && p.id ? p.id.slice(0, 64) : uid(kind);
+        if (seen[id]) id = uid(kind);
+        seen[id] = true;
+        var rec = {
+          id: id,
+          name: name,
+          phone: typeof p.phone === 'string' ? p.phone.trim().slice(0, 30) : '',
+          address: typeof p.address === 'string' ? p.address.trim().slice(0, 80) : '',
+          note: typeof p.note === 'string' ? p.note.trim().slice(0, 160) : '',
+          createdAt: typeof p.createdAt === 'string' && p.createdAt ? p.createdAt : new Date().toISOString()
+        };
+        if (kind === 's') rec.contact = typeof p.contact === 'string' ? p.contact.trim().slice(0, 30) : '';
+        out.push(rec);
+      }
+      return out;
+    }
+    s.customers = normalizeProfiles(raw.customers, 'c', {});
+    s.suppliers = normalizeProfiles(raw.suppliers, 's', {});
+
+    // 进货记录（与送货记录对称，未付款自动汇总为应付账款）
+    var seenP = {};
+    var purchases = Array.isArray(raw.purchases) ? raw.purchases : [];
+    for (var j = 0; j < purchases.length; j++) {
+      var q = purchases[j];
+      if (!q || typeof q !== 'object') continue;
+      if (!isValidYMD(q.date)) continue;
+      var supplier = typeof q.supplier === 'string' ? q.supplier.trim().slice(0, 30) : '';
+      if (!supplier) continue;
+      var amt = round2(Number(q.amount));
+      if (!isFinite(amt) || amt <= 0) continue;
+      var pid = typeof q.id === 'string' && q.id ? q.id.slice(0, 64) : uid('p');
+      if (seenP[pid]) pid = uid('p');
+      seenP[pid] = true;
+      var paid = !!q.paid;
+      s.purchases.push({
+        id: pid,
+        date: q.date,
+        supplier: supplier,
+        amount: amt,
+        paid: paid,
+        payDate: paid ? (isValidYMD(q.payDate) ? q.payDate : q.date) : '',
+        note: typeof q.note === 'string' ? q.note.trim().slice(0, 120) : '',
+        createdAt: typeof q.createdAt === 'string' && q.createdAt ? q.createdAt : q.date + 'T08:00:00.000Z'
       });
     }
     return s;
@@ -347,13 +418,19 @@
     var items = settledOn(state, ymd);
     var received = 0;
     for (var i = 0; i < items.length; i++) received += items[i].amount;
-    var store = rec ? round2(rec.store || 0) : 0;
+    var cash = rec ? round2(rec.cash || 0) : 0;
+    var wechat = rec ? round2(rec.wechat || 0) : 0;
+    var alipay = rec ? round2(rec.alipay || 0) : 0;
+    var store = rec ? round2(rec.store || 0) : round2(cash + wechat + alipay);
     var other = rec ? round2(rec.other || 0) : 0;
     received = round2(received);
     return {
       date: ymd,
       rec: rec,
       items: items,
+      cash: cash,
+      wechat: wechat,
+      alipay: alipay,
       store: store,
       other: other,
       received: received,
@@ -364,12 +441,16 @@
 
   /** 任意日期区间的合计（含两端） */
   function rangeTotals(state, fromYmd, toYmd) {
-    var store = 0, other = 0, received = 0, manualDays = 0, settledCount = 0, deliveryTotal = 0, deliveryCount = 0;
+    var store = 0, cash = 0, wechat = 0, alipay = 0, other = 0, received = 0, manualDays = 0, settledCount = 0, deliveryTotal = 0, deliveryCount = 0;
     var i, d;
     Object.keys(state.daily).forEach(function (ymd) {
       if (ymd >= fromYmd && ymd <= toYmd) {
-        store += state.daily[ymd].store || 0;
-        other += state.daily[ymd].other || 0;
+        var rec = state.daily[ymd];
+        cash += rec.cash || 0;
+        wechat += rec.wechat || 0;
+        alipay += rec.alipay || 0;
+        store += rec.store || 0;
+        other += rec.other || 0;
         manualDays++;
       }
     });
@@ -385,12 +466,18 @@
       }
     }
     store = round2(store);
+    cash = round2(cash);
+    wechat = round2(wechat);
+    alipay = round2(alipay);
     other = round2(other);
     received = round2(received);
     return {
       from: fromYmd,
       to: toYmd,
       store: store,
+      cash: cash,
+      wechat: wechat,
+      alipay: alipay,
       other: other,
       received: received,
       total: round2(store + other + received),
@@ -425,6 +512,127 @@
     t.settledInMonthByDelivery = round2(settledInMonthByDelivery);
     t.settledCountByDelivery = settledCountByDelivery;
     return t;
+  }
+
+  /* ------------------------------------------------------------
+   * 客户 / 供应商模块统计
+   * ---------------------------------------------------------- */
+
+  /** 单个客户的送货与欠款情况 */
+  function customerStats(state, name, today) {
+    var t = today || todayYMD();
+    var out = { name: name, count: 0, total: 0, debt: 0, openCount: 0, settledCount: 0, firstDate: '', lastDate: '', ageDays: 0 };
+    var list = state.deliveries || [];
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      if (d.customer !== name) continue;
+      out.count++;
+      out.total = round2(out.total + d.amount);
+      if (!out.firstDate || d.date < out.firstDate) out.firstDate = d.date;
+      if (!out.lastDate || d.date > out.lastDate) out.lastDate = d.date;
+      if (d.settled) out.settledCount++;
+      else {
+        out.openCount++;
+        out.debt = round2(out.debt + d.amount);
+        var age = daysBetween(d.date, t);
+        if (age > out.ageDays) out.ageDays = age;
+      }
+    }
+    return out;
+  }
+
+  /** 客户列表：档案里有的 + 送货记录里出现过但还没建档的 */
+  function customerProfiles(state, today) {
+    var t = today || todayYMD();
+    var map = {};
+    (state.customers || []).forEach(function (c) {
+      map[c.name] = { id: c.id, name: c.name, phone: c.phone || '', address: c.address || '', note: c.note || '', createdAt: c.createdAt || '' };
+    });
+    (state.deliveries || []).forEach(function (d) {
+      if (!map[d.customer]) map[d.customer] = { id: '', name: d.customer, phone: '', address: '', note: '', createdAt: d.createdAt || '' };
+    });
+    return Object.keys(map).map(function (name) {
+      var p = map[name], st = customerStats(state, name, t);
+      return {
+        id: p.id, name: p.name, phone: p.phone, address: p.address, note: p.note, createdAt: p.createdAt,
+        count: st.count, total: st.total, debt: st.debt, openCount: st.openCount,
+        settledCount: st.settledCount, firstDate: st.firstDate, lastDate: st.lastDate, ageDays: st.ageDays
+      };
+    }).sort(function (a, b) {
+      if (b.debt !== a.debt) return b.debt - a.debt;
+      return String(a.name).localeCompare(String(b.name), 'zh');
+    });
+  }
+
+  /** 单个供应商的进货与应付情况 */
+  function supplierStats(state, name, today) {
+    var t = today || todayYMD();
+    var out = { name: name, count: 0, total: 0, payable: 0, openCount: 0, paidCount: 0, firstDate: '', lastDate: '', ageDays: 0 };
+    var list = state.purchases || [];
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (p.supplier !== name) continue;
+      out.count++;
+      out.total = round2(out.total + p.amount);
+      if (!out.firstDate || p.date < out.firstDate) out.firstDate = p.date;
+      if (!out.lastDate || p.date > out.lastDate) out.lastDate = p.date;
+      if (p.paid) out.paidCount++;
+      else {
+        out.openCount++;
+        out.payable = round2(out.payable + p.amount);
+        var age = daysBetween(p.date, t);
+        if (age > out.ageDays) out.ageDays = age;
+      }
+    }
+    return out;
+  }
+
+  /** 供应商列表：档案里有的 + 进货记录里出现过但还没建档的 */
+  function supplierProfiles(state, today) {
+    var t = today || todayYMD();
+    var map = {};
+    (state.suppliers || []).forEach(function (s) {
+      map[s.name] = { id: s.id, name: s.name, contact: s.contact || '', phone: s.phone || '', address: s.address || '', note: s.note || '', createdAt: s.createdAt || '' };
+    });
+    (state.purchases || []).forEach(function (p) {
+      if (!map[p.supplier]) map[p.supplier] = { id: '', name: p.supplier, contact: '', phone: '', address: '', note: '', createdAt: p.createdAt || '' };
+    });
+    return Object.keys(map).map(function (name) {
+      var p = map[name], st = supplierStats(state, name, t);
+      return {
+        id: p.id, name: p.name, contact: p.contact, phone: p.phone, address: p.address, note: p.note, createdAt: p.createdAt,
+        count: st.count, total: st.total, payable: st.payable, openCount: st.openCount,
+        paidCount: st.paidCount, firstDate: st.firstDate, lastDate: st.lastDate, ageDays: st.ageDays
+      };
+    }).sort(function (a, b) {
+      if (b.payable !== a.payable) return b.payable - a.payable;
+      return String(a.name).localeCompare(String(b.name), 'zh');
+    });
+  }
+
+  /** 应付账款汇总 */
+  function payablesSummary(state, today) {
+    var list = supplierProfiles(state, today);
+    var out = { total: 0, suppliers: 0, count: 0, list: [] };
+    list.forEach(function (s) {
+      if (s.payable > 0) {
+        out.total = round2(out.total + s.payable);
+        out.suppliers++;
+        out.count += s.openCount;
+        out.list.push(s);
+      }
+    });
+    out.list.sort(function (a, b) { return b.payable - a.payable; });
+    return out;
+  }
+
+  /** 本月 / 指定月进货金额 */
+  function purchaseMonthTotal(state, ym) {
+    var sum = 0;
+    (state.purchases || []).forEach(function (p) {
+      if (String(p.date).slice(0, 7) === ym) sum = round2(sum + p.amount);
+    });
+    return sum;
   }
 
   /** 最近 N 天（含结束日）的逐日数据，从早到晚 */
@@ -655,11 +863,17 @@
       var growth = 1 + ((DAYS_BACK - i) / DAYS_BACK) * 0.16;
       var season = monthNum === 12 ? 1.08 : (monthNum === 11 ? 1.03 : (monthNum === 7 || monthNum === 8 ? 1.05 : 1));
       var base = 1060 * growth * season * (weekend ? 1.24 : (dow === 5 ? 1.1 : (dow === 1 ? 0.93 : 1)));
-      var store = Math.round(base * (0.86 + rnd() * 0.3));
+      var store = i === 0 ? 1268 : Math.round(base * (0.86 + rnd() * 0.3));
+      var cash = Math.round(store * (0.28 + rnd() * 0.14));
+      var wechat = Math.round((store - cash) * (0.6 + rnd() * 0.2));
+      var alipay = store - cash - wechat;
       var other = rnd() < 0.16 ? Math.round((15 + rnd() * 60) / 5) * 5 : 0;
       var note = dayNotes[Math.floor(rnd() * dayNotes.length)];
       state.daily[ymd] = {
-        store: i === 0 ? 1268 : store,
+        cash: cash,
+        wechat: wechat,
+        alipay: alipay,
+        store: store,
         other: other,
         note: note,
         updatedAt: ymd + 'T20:30:00.000Z'
@@ -767,6 +981,72 @@
       hour: 15, minute: 30
     });
 
+    // ---- 4. 客户档案：从送货记录自动生成，带联系方式 ----
+    var custNames = [];
+    state.deliveries.forEach(function (d) {
+      if (custNames.indexOf(d.customer) < 0) custNames.push(d.customer);
+    });
+    var custPhones = ['13800138000', '13900139000', '13700137000', '13600136000', '13500135000'];
+    var custNotes = ['常来，送货前先打电话', '喜欢月底一起结', '一般上午送货', '备注：门口有小台阶', ''];
+    state.customers = custNames.map(function (name, idx) {
+      return {
+        id: 'c_' + String(idx + 1).padStart(3, '0'),
+        name: name,
+        phone: custPhones[idx % custPhones.length],
+        address: '幸福小区 ' + (idx + 1) + ' 号',
+        note: custNotes[idx % custNotes.length],
+        createdAt: state.createdAt
+      };
+    });
+
+    // ---- 5. 供应商档案 ----
+    var suppDefs = [
+      { name: '福源批发部', low: 420, high: 1600, note: '粮油烟酒，周一周四送货' },
+      { name: '文具日用百货', low: 180, high: 720, note: '小百货，可微信下单' },
+      { name: '鲜果蔬菜直供', low: 260, high: 980, note: '当天到货，隔天结' },
+      { name: '饮料冷饮批发', low: 380, high: 1280, note: '夏天送得多' },
+      { name: '恒信调味品', low: 150, high: 640, note: '调料、干货' }
+    ];
+    state.suppliers = suppDefs.map(function (s, idx) {
+      return {
+        id: 's_' + String(idx + 1).padStart(3, '0'),
+        name: s.name,
+        contact: ['王经理', '李老板', '陈师傅', '刘姐', '赵经理'][idx],
+        phone: custPhones[(idx + 2) % custPhones.length],
+        address: '批发市场 ' + (idx + 1) + ' 排',
+        note: s.note,
+        createdAt: state.createdAt
+      };
+    });
+
+    // ---- 6. 进货记录：近半年，大部分已付款，留少量应付 ----
+    var purchaseNotes = ['大米 10 袋、油 4 桶', '饮料 8 箱', '蔬菜一批', '调味品补货', '纸巾洗化用品', '文具小百货'];
+    var pseq = 0;
+    for (var ago2 = 170; ago2 >= 0; ago2--) {
+      if (rnd() < 0.55) continue;
+      var pDate = addDays(today, -ago2);
+      var def = suppDefs[Math.floor(rnd() * suppDefs.length)];
+      var amt = Math.round((def.low + rnd() * (def.high - def.low)) / 10) * 10;
+      var delay = 1 + Math.floor(rnd() * 12);
+      var paid = ago2 > delay ? rnd() < 0.74 : rnd() < 0.25;
+      var payDate = '';
+      if (paid) {
+        payDate = addDays(pDate, delay);
+        if (payDate > today) payDate = today;
+      }
+      pseq++;
+      state.purchases.push({
+        id: 'p_' + String(pseq).padStart(4, '0'),
+        date: pDate,
+        supplier: def.name,
+        amount: amt,
+        paid: paid,
+        payDate: payDate,
+        note: purchaseNotes[Math.floor(rnd() * purchaseNotes.length)],
+        createdAt: pDate + 'T' + pad2(8 + Math.floor(rnd() * 8)) + ':' + pad2(Math.floor(rnd() * 4) * 15) + ':00.000Z'
+      });
+    }
+
     return state;
   }
 
@@ -809,7 +1089,7 @@
 
   /** 每日收入表：含自动汇总的外送收款 */
   function csvDaily(state) {
-    var rows = [['日期', '门店收入', '其他收入', '外送收款', '当日合计', '备注']];
+    var rows = [['日期', '现金', '微信收款', '支付宝收款', '门店收入合计', '其他收入', '外送收款', '当日合计', '备注']];
     var dates = {};
     Object.keys(state.daily).forEach(function (ymd) { dates[ymd] = true; });
     state.deliveries.forEach(function (d) {
@@ -819,11 +1099,30 @@
       var info = dayInfo(state, ymd);
       rows.push([
         ymd,
+        info.cash.toFixed(2),
+        info.wechat.toFixed(2),
+        info.alipay.toFixed(2),
         info.store.toFixed(2),
         info.other.toFixed(2),
         info.received.toFixed(2),
         info.total.toFixed(2),
         info.rec && info.rec.note ? info.rec.note : ''
+      ]);
+    });
+    return toCSV(rows);
+  }
+
+  /** 进货记录表：未付金额自动计算 */
+  function csvPurchases(state) {
+    var rows = [['日期', '供应商', '进货金额', '是否付款', '付款日期', '未付金额', '备注']];
+    var list = (state.purchases || []).slice().sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return String(a.createdAt).localeCompare(String(b.createdAt));
+    });
+    list.forEach(function (p) {
+      rows.push([
+        p.date, p.supplier, p.amount.toFixed(2), p.paid ? '已付款' : '未付款',
+        p.paid ? p.payDate : '', p.paid ? '0.00' : p.amount.toFixed(2), p.note || ''
       ]);
     });
     return toCSV(rows);
@@ -901,9 +1200,13 @@
     monthSeries: monthSeries, deliveryList: deliveryList, customerSuggestions: customerSuggestions,
     debtsByCustomer: debtsByCustomer, debtSummary: debtSummary, agingBuckets: agingBuckets,
     overallStats: overallStats,
+    // 客户 / 供应商 / 进货
+    customerStats: customerStats, customerProfiles: customerProfiles,
+    supplierStats: supplierStats, supplierProfiles: supplierProfiles,
+    payablesSummary: payablesSummary, purchaseMonthTotal: purchaseMonthTotal,
     // 示例与导入导出
     generateSampleData: generateSampleData, csvDeliveries: csvDeliveries, csvDaily: csvDaily,
-    buildBackup: buildBackup, parseBackup: parseBackup, avatarColor: avatarColor
+    csvPurchases: csvPurchases, buildBackup: buildBackup, parseBackup: parseBackup, avatarColor: avatarColor
   };
 
   if (typeof module !== 'undefined' && module.exports) {
