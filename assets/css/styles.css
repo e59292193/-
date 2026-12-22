@@ -2416,6 +2416,8 @@ button.kpi:active { transform: scale(.985); }
 .scan-progress { padding: 4px 2px 0; }
 .scan-bar { height: 10px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; border: 1px solid var(--line); }
 .scan-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--brand-500), var(--brand)); transition: width .25s ease; }
+.scan-bar.indeterminate span { width: 35% !important; animation: scanSlide 1.1s ease-in-out infinite alternate; }
+@keyframes scanSlide { from { margin-left: 0; } to { margin-left: 65%; } }
 #scanStatus { margin-top: 8px; font-size: 14px; color: var(--ink-2); text-align: center; line-height: 1.5; }
 .scan-result { display: flex; flex-direction: column; gap: 10px; }
 .scan-head { display: flex; align-items: center; gap: 8px; font-size: 16px; color: var(--green-700); }

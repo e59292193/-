@@ -1862,11 +1862,13 @@
     });
   }
 
-  function setScanProgress(text, pct) {
+  function setScanProgress(text, pct, indeterminate) {
     var st = $('#scanStatus');
     if (st) st.textContent = text;
     var bar = $('#scanBarFill');
     if (bar) {
+      var wrap = bar.parentNode;
+      if (wrap && wrap.classList) wrap.classList.toggle('indeterminate', !!indeterminate);
       var p = Math.max(0.03, Math.min(1, typeof pct === 'number' ? pct : 0));
       bar.style.width = Math.round(p * 100) + '%';
     }
@@ -1911,17 +1913,17 @@
     SMOCR.prepareCanvas(scan.file, scan.rotation).then(function (canvas) {
       if (!scan || scan.token !== token) return null;
       showScanCanvas(canvas);
-      setScanProgress('正在加载识字模型…第一次会慢一点（约 12MB），以后就快了', 0.08);
+      setScanProgress('正在下载识字模型（约 12MB），第一次用要等一会儿，请别关页面…', 0.08, true);
       return SMOCR.recognizeCanvas(canvas, function (m) {
         if (!scan || scan.token !== token) return;
         var st = (m && m.status) || '';
         var pct = m && typeof m.progress === 'number' ? m.progress : 0;
         if (/recognizing text/i.test(st)) {
-          setScanProgress('正在识别货单上的字…', 0.25 + pct * 0.75);
+          setScanProgress('正在识别货单上的字…', 0.25 + pct * 0.75, false);
         } else if (/loading language/i.test(st)) {
-          setScanProgress('正在加载识字模型…第一次会慢一点（约 12MB），以后就快了', 0.08 + pct * 0.12);
+          setScanProgress('正在下载识字模型（约 12MB），第一次用要等一会儿，请别关页面…', 0.08, true);
         } else if (/initializing|loading tesseract core|loading script/i.test(st)) {
-          setScanProgress('正在准备识字引擎…', 0.04 + pct * 0.04);
+          setScanProgress('正在准备识字引擎…', 0.04, true);
         }
       });
     }).then(function (res) {
