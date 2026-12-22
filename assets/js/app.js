@@ -2612,17 +2612,31 @@
   var VOICE_NO_SUPPLIER = '未写供应商';
   var voiceRecog = null;
   var voiceListening = false;
+  var voiceListenTimer = null;
+  var voiceListenStart = 0;
+  var voiceListenGotSpeech = false;
+  var voiceListenHadError = false;
 
   function voiceMicSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
   function voiceHintText() {
-    return '也可以直接打字；打字时点手机键盘上的小话筒，照样能说';
+    return '也可以直接打字；用手机输入法键盘上的小话筒说，最稳';
+  }
+
+  /** 语音区里就地显示提示（比底部轻提示更醒目，弹层里也能看到） */
+  function voiceSetHint(msg, cls) {
+    var hint = document.getElementById('voiceHint');
+    if (!hint) return;
+    hint.textContent = msg;
+    hint.className = 'voice-input-hint' + (cls ? ' ' + cls : '');
   }
 
   /** 停止语音识别并恢复按钮文字（弹层关闭 / 识别结束时调用） */
   function stopVoiceListening() {
+    if (voiceListenTimer) { clearInterval(voiceListenTimer); voiceListenTimer = null; }
+    var wasListening = voiceListening;
     if (voiceRecog) {
       var rec = voiceRecog;
       voiceRecog = null;
@@ -2638,8 +2652,9 @@
       btn.innerHTML = icon('mic') + '<span>点一下说话</span>';
     }
     var hint = document.getElementById('voiceHint');
-    if (hint && hint.getAttribute('data-listening') === '1') {
+    if (hint && (wasListening || hint.getAttribute('data-listening') === '1')) {
       hint.removeAttribute('data-listening');
+      hint.className = 'voice-input-hint';
       hint.textContent = voiceHintText();
     }
   }
@@ -2880,6 +2895,11 @@
         function onInputChange() {
           if (parsing) return;
           clearErr();
+          var h = document.getElementById('voiceHint');
+          if (h && (h.classList.contains('err') || h.classList.contains('notice'))) {
+            h.className = 'voice-input-hint';
+            h.textContent = voiceHintText();
+          }
           if (mode === 'result') toParseMode();
         }
 
@@ -2888,53 +2908,99 @@
           micBtn.addEventListener('click', function () {
             if (voiceListening) { stopVoiceListening(); return; }
             var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-            if (!SR) return;
+            if (!SR) {
+              voiceSetHint('这个浏览器用不了语音输入：请直接打字，或点输入框后用手机键盘上的小话筒说', 'err');
+              return;
+            }
             var baseText = ta.value.trim();
+            var rec;
             try {
-              var rec = new SR();
+              rec = new SR();
+            } catch (err0) {
+              voiceSetHint('这个浏览器用不了语音输入：请直接打字，或点输入框后用手机键盘上的小话筒说', 'err');
+              return;
+            }
+            voiceListenGotSpeech = false;
+            voiceListenHadError = false;
+            try {
               rec.lang = 'zh-CN';
               rec.continuous = false;
               rec.interimResults = true;
               rec.maxAlternatives = 1;
               voiceRecog = rec;
               voiceListening = true;
+              voiceListenStart = Date.now();
               micBtn.classList.add('listening');
-              micBtn.innerHTML = icon('mic') + '<span>正在听…说完再点一下</span>';
+              micBtn.innerHTML = icon('mic') + '<span>正在听…点这里停</span>';
+              voiceSetHint('正在听… 0 秒（请对着设备说，说完会自动停）', 'listening');
               hintEl.setAttribute('data-listening', '1');
-              hintEl.textContent = '请对着手机说话，比如：今天卖了2860，微信1800，现金1060';
+              voiceListenTimer = setInterval(function () {
+                if (!voiceListening || !alive()) {
+                  if (voiceListenTimer) { clearInterval(voiceListenTimer); voiceListenTimer = null; }
+                  return;
+                }
+                var sec = Math.floor((Date.now() - voiceListenStart) / 1000);
+                if (sec >= 12) {
+                  var got = voiceListenGotSpeech;
+                  stopVoiceListening();
+                  if (!alive()) return;
+                  if (got) voiceSetHint('已停止。听到的内容在输入框里，点「认一认」就行；没说全可以再点一次「点一下说话」补上', 'notice');
+                  else voiceSetHint('没听到说话声，已自动停下。再点一下「点一下说话」重试；也可以直接打字（手机键盘上的小话筒也能说）', 'notice');
+                  return;
+                }
+                if (!voiceListenGotSpeech) voiceSetHint('正在听… ' + sec + ' 秒（请对着设备说，说完会自动停）', 'listening');
+              }, 500);
               var finalText = '';
               rec.onresult = function (e) {
                 if (!alive()) { stopVoiceListening(); return; }
                 var interim = '';
-                for (var i = e.resultIndex; i < e.results.length; i++) {
-                  if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
-                  else interim += e.results[i][0].transcript;
+                for (var r = e.resultIndex; r < e.results.length; r++) {
+                  if (e.results[r].isFinal) finalText += e.results[r][0].transcript;
+                  else interim += e.results[r][0].transcript;
                 }
                 var spoken = (finalText + interim).trim();
                 if (spoken) {
+                  voiceListenGotSpeech = true;
                   ta.value = (baseText ? baseText + '，' : '') + spoken;
                   onInputChange();
+                  if (voiceListening) voiceSetHint('听到了，继续说…说完会自动停', 'listening');
                 }
               };
               rec.onerror = function (e) {
                 var code = e && e.error ? e.error : '';
+                if (code === 'aborted') { stopVoiceListening(); return; }
+                voiceListenHadError = true;
                 stopVoiceListening();
                 if (!alive()) return;
                 if (code === 'not-allowed' || code === 'service-not-allowed') {
-                  toast('没拿到麦克风权限：在浏览器里允许使用麦克风，或者直接打字（手机键盘上的小话筒也能说）', { type: 'error', duration: 5200 });
+                  voiceSetHint('没拿到麦克风权限：请点地址栏旁的图标允许使用麦克风，再点一次「点一下说话」；也可以直接打字，或点输入框后用手机键盘上的小话筒说', 'err');
                 } else if (code === 'no-speech') {
-                  toast('没听到声音，再点一下试试；也可以直接打字');
+                  voiceSetHint('没听到声音：再点一下「点一下说话」重试，或直接打字（手机键盘上的小话筒也能说）', 'notice');
+                } else if (code === 'audio-capture') {
+                  voiceSetHint('没找到麦克风：请检查麦克风有没有接好、是否被别的程序占用；也可以直接打字', 'err');
                 } else if (code === 'network') {
-                  toast('这个浏览器的语音识别连不上网，直接打字或用键盘上的小话筒说也一样', { duration: 4500 });
-                } else if (code !== 'aborted') {
-                  toast('语音没听清，再点一下试试；也可以直接打字');
+                  voiceSetHint('这个浏览器自带的语音识别连不上谷歌服务（Chrome 常见）。请直接打字，或点一下输入框，用手机输入法键盘上的小话筒说，一样能记', 'err');
+                } else if (code === 'language-not-supported') {
+                  voiceSetHint('这个浏览器不支持中文语音识别：请直接打字，或用手机键盘上的小话筒说', 'err');
+                } else {
+                  voiceSetHint('语音没听清，再点一下「点一下说话」试试；也可以直接打字', 'notice');
                 }
+                try { ta.focus(); } catch (e2) {}
               };
-              rec.onend = function () { stopVoiceListening(); };
+              rec.onend = function () {
+                var got = voiceListenGotSpeech;
+                var failed = voiceListenHadError;
+                stopVoiceListening();
+                if (!alive() || failed) return;
+                if (!got) voiceSetHint('没听到说话声。再点一下「点一下说话」重试；也可以直接打字（手机键盘上的小话筒也能说）', 'notice');
+              };
               rec.start();
             } catch (err) {
               stopVoiceListening();
-              toast('这个浏览器用不了语音输入，直接打字或用键盘上的小话筒说也一样');
+              if (alive()) {
+                voiceSetHint('语音输入启动失败：请检查麦克风权限，或直接打字（手机键盘上的小话筒也能说）', 'err');
+                try { ta.focus(); } catch (e) {}
+              }
             }
           });
         }

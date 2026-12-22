@@ -2725,3 +2725,15 @@ button.kpi:active { transform: scale(.985); }
   .vcard-row > .vfield:not(.grow) { flex: 1 1 128px; }
   .vcard { padding: 12px 11px 13px; }
 }
+
+/* 弹层打开时，轻提示要浮在弹层之上（原先 z-index 85 被弹层 90 盖住，弹层里报错会“看不见”） */
+.toast-root { z-index: 130; }
+body.sheet-open .toast-root {
+  bottom: auto;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+}
+.voice-input-hint { flex: 1 1 150px; min-width: 0; }
+.voice-input-hint.listening { color: var(--brand-700); font-weight: 650; }
+.voice-input-hint.notice { color: #7A520C; font-weight: 600; }
+.voice-input-hint.err { color: var(--red-600); font-weight: 600; }
+.voice-input-bar { flex-wrap: wrap; }
