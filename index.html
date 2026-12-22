@@ -247,13 +247,17 @@
 
   <!-- 隐藏的文件选择器（导入备份用） -->
   <input type="file" id="importFile" accept=".json,application/json" hidden>
+  <!-- 隐藏的货单照片选择器（拍照 / 从相册选） -->
+  <input type="file" id="scanFile" accept="image/*" hidden>
 
   <script src="assets/vendor/echarts.min.js"></script>
   <script src="assets/vendor/supabase-js.js"></script>
+  <script src="assets/vendor/tesseract/tesseract.min.js"></script>
   <script src="assets/js/cloud-config.js"></script>
   <script src="assets/js/store.js"></script>
   <script src="assets/js/charts.js"></script>
   <script src="assets/js/cloud.js"></script>
+  <script src="assets/js/ocr.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
 </html>

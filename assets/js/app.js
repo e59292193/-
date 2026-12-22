@@ -136,6 +136,8 @@
   var sheetLastFocus = null;
   var undoSnapshot = null;
   var toastTimer = null;
+  var scan = null;          // 货单照片识别状态（只在当前页面内存里，不上传照片）
+  var scanPreviewUrl = '';
 
   var ui = {
     incomeMonth: S.monthOf(getToday()),
@@ -1441,7 +1443,8 @@
     if (tab === 'purchases') {
       tools = '<div class="list-tools">' +
         '<input type="search" class="input" data-supplier-search placeholder="搜供应商或备注" value="' + esc(ui.supplierKeyword || '') + '" aria-label="搜索进货记录">' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-action="supplier-search-clear"' + (ui.supplierKeyword ? '' : ' hidden') + '>清空</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="supplier-search-clear"' + (ui.supplierKeyword ? '' : ' hidden') + '>清空</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="scan-purchase">' + icon('file') + '拍货单识别</button>' +
         '<button type="button" class="btn btn-primary" data-action="add-purchase">' + icon('plus') + '记进货</button></div>' +
         '<div class="seg small-seg" role="group" aria-label="筛选付款状态">' +
           '<button type="button" data-action="supplier-status" data-status="all"' + (ui.supplierStatus === 'all' ? ' class="on"' : '') + '>全部</button>' +
@@ -1659,25 +1662,31 @@
   }
 
   /** 记进货 / 改进货 */
-  function openPurchaseSheet(id, presetSupplier) {
+  function openPurchaseSheet(id, presetSupplier, prefill) {
     var t = getToday();
     var editing = id ? findPurchase(id) : null;
+    var pre = (!editing && prefill) ? prefill : null;
     var names = S.supplierProfiles(state, t).map(function (s) { return s.name; });
-    var wasPaid = editing ? editing.paid : false;
-    var initPayDate = editing && editing.paid && editing.payDate ? editing.payDate : t;
+    var wasPaid = editing ? editing.paid : (pre ? !!pre.paid : false);
+    var initPayDate = editing && editing.paid && editing.payDate ? editing.payDate : ((pre && pre.payDate && S.isValidYMD(pre.payDate)) ? pre.payDate : t);
+    var initSupplier = editing ? editing.supplier : (pre && pre.supplier ? pre.supplier : (presetSupplier || ''));
+    var initAmount = editing ? S.fmtInput(editing.amount) : ((pre && pre.amount > 0) ? S.fmtInput(pre.amount) : '');
+    var initDate = editing ? editing.date : ((pre && pre.date && S.isValidYMD(pre.date)) ? pre.date : t);
+    var initNote = editing ? editing.note : ((pre && pre.note) ? String(pre.note).slice(0, 60) : '');
     var body = '<form id="purchaseForm" novalidate autocomplete="off">' +
+      (pre ? '<div class="scan-filled-tip">' + icon('spark') + '<span>这些信息是从货单照片里认出来的，请对照货单核对一下，没问题再点保存。</span></div>' : '') +
       '<div class="field"><div class="field-label"><span>哪家供应商</span>' + (names.length ? '<small>点名字可直接填</small>' : '') + '</div>' +
-        '<input type="text" class="input" id="purSupplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(editing ? editing.supplier : (presetSupplier || '')) + '" data-autofocus list="supplierDatalist">' +
+        '<input type="text" class="input" id="purSupplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(initSupplier) + '" data-autofocus list="supplierDatalist">' +
         '<datalist id="supplierDatalist">' + names.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('') + '</datalist>' +
         (names.length ? '<div class="chips" id="supplierChips">' + names.slice(0, 8).map(function (n) {
           return '<button type="button" class="chip-btn" data-chip-supplier="' + esc(n) + '">' + esc(n) + '</button>';
         }).join('') + '</div>' : '') +
       '</div>' +
       '<div class="field"><div class="field-label"><span>进货金额</span><small>这次一共花了多少钱</small></div>' +
-        '<div class="amount-box"><span class="cur">¥</span><input type="text" id="purAmount" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(editing ? S.fmtInput(editing.amount) : '') + '" aria-label="进货金额"></div></div>' +
+        '<div class="amount-box"><span class="cur">¥</span><input type="text" id="purAmount" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(initAmount) + '" aria-label="进货金额"></div></div>' +
       '<div class="field"><div class="field-label"><span>进货日期</span>' +
         '<button type="button" class="pill-btn" data-pur-quick="' + t + '">今天</button></div>' +
-        '<input type="date" class="input input-date" id="purDate" value="' + (editing ? editing.date : t) + '" max="' + t + '"></div>' +
+        '<input type="date" class="input input-date" id="purDate" value="' + initDate + '" max="' + t + '"></div>' +
       '<div class="field"><div class="field-label"><span>货款付了吗</span><small>没付就自动记到应付货款</small></div>' +
         '<div class="choice-row" id="paidChoice" role="group" aria-label="是否付款">' +
           '<button type="button" class="choice' + (wasPaid ? '' : ' on') + '" data-value="unpaid">未付款</button>' +
@@ -1688,14 +1697,14 @@
           '<input type="date" class="input input-date" id="purPayDate" value="' + esc(initPayDate) + '" max="' + t + '"></div>' +
       '</div>' +
       '<div class="field"><div class="field-label"><span>备注</span><small>选填，记一下进了什么货</small></div>' +
-        '<input type="text" class="input" id="purNote" maxlength="60" placeholder="比如：大米 10 袋、油 4 桶" value="' + esc(editing ? editing.note : '') + '"></div>' +
+        '<input type="text" class="input" id="purNote" maxlength="60" placeholder="比如：大米 10 袋、油 4 桶" value="' + esc(initNote) + '"></div>' +
       '<p class="form-error" id="purError" role="alert" hidden></p>' +
     '</form>';
     var foot = '<button type="submit" form="purchaseForm" class="btn btn-primary btn-lg" id="purSubmit">' + (editing ? '保存修改' : '保存') + '</button>' +
       (editing ? '<button type="button" class="link-danger" id="purDelete">删除这笔进货</button>' : '');
     openSheet({
       title: editing ? '修改进货记录' : '记一笔进货',
-      sub: editing ? '改好后点保存，应付货款会自动更新' : '没付款就选“未付款”，会自动记进应付货款',
+      sub: pre ? '已从货单识别，请核对一下再保存' : (editing ? '改好后点保存，应付货款会自动更新' : '没付款就选“未付款”，会自动记进应付货款'),
       body: body, foot: foot,
       onMount: function (sheet) {
         var supplierInput = $('#purSupplier', sheet), amountInput = $('#purAmount', sheet);
@@ -1802,6 +1811,201 @@
     persistAndRender();
     toast('已付款 ' + S.fmtMoney(p.amount) + '（' + p.supplier + '）· 记在今天', {
       actions: [{ label: '撤销', fn: undoLast }, { label: '改日期', fn: function () { openPurchaseSheet(id); } }]
+    });
+  }
+
+  /* ============================================================
+   * 9.5 拍货单识别（本机 OCR，照片不上传）
+   * ============================================================ */
+
+  function openScanPicker() {
+    var inp = $('#scanFile');
+    if (!inp) return;
+    inp.value = '';
+    inp.click();
+  }
+
+  function handleScanFile(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) { toast('请选择货单照片（jpg / png 图片）', { type: 'error' }); return; }
+    if (file.size > 25 * 1024 * 1024) { toast('照片太大了（超过 25MB），请换一张再试', { type: 'error' }); return; }
+    if (scanPreviewUrl) { try { URL.revokeObjectURL(scanPreviewUrl); } catch (e) {} scanPreviewUrl = ''; }
+    try { scanPreviewUrl = URL.createObjectURL(file); } catch (e) { scanPreviewUrl = ''; }
+    scan = { file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: 1 };
+    openScanSheet();
+    runScanOcr();
+  }
+
+  function scanSheetHTML() {
+    return '<div class="scan-box">' +
+      '<div class="scan-preview" id="scanPreviewWrap">' +
+        (scanPreviewUrl ? '<img src="' + esc(scanPreviewUrl) + '" alt="货单照片预览">' : '<span>照片预览</span>') +
+      '</div>' +
+      '<div class="scan-tools">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-rotate" disabled>' + icon('undo') + '照片横了，转一下</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-repick" disabled>' + icon('upload') + '换一张</button>' +
+      '</div>' +
+      '<div class="scan-progress" id="scanProgress">' +
+        '<div class="scan-bar"><span id="scanBarFill" style="width:4%"></span></div>' +
+        '<p id="scanStatus">正在准备照片…</p>' +
+      '</div>' +
+      '<div class="scan-result" id="scanResult" hidden></div>' +
+      '<p class="field-hint scan-privacy">' + icon('shield') + ' 照片只在这台设备上识别，不会上传到网上。</p>' +
+    '</div>';
+  }
+
+  function openScanSheet() {
+    openSheet({
+      title: '拍货单识别',
+      sub: '把整张货单拍清楚、别反光；认出来后核对一下就能保存',
+      body: scanSheetHTML()
+    });
+  }
+
+  function setScanProgress(text, pct) {
+    var st = $('#scanStatus');
+    if (st) st.textContent = text;
+    var bar = $('#scanBarFill');
+    if (bar) {
+      var p = Math.max(0.03, Math.min(1, typeof pct === 'number' ? pct : 0));
+      bar.style.width = Math.round(p * 100) + '%';
+    }
+  }
+
+  function updateScanTools() {
+    var busy = !!(scan && scan.busy);
+    $$('.scan-tools .btn').forEach(function (b) { b.disabled = busy; });
+  }
+
+  function showScanCanvas(canvas) {
+    var wrap = $('#scanPreviewWrap');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    wrap.appendChild(canvas);
+  }
+
+  function resetScanResultArea() {
+    var box = $('#scanResult');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    var prog = $('#scanProgress');
+    if (prog) prog.hidden = false;
+  }
+
+  function runScanOcr() {
+    if (!scan) return;
+    if (!window.SMOCR) {
+      scan.busy = false;
+      scan.error = '识别组件没有加载，请刷新页面再试';
+      renderScanError();
+      updateScanTools();
+      return;
+    }
+    scan.busy = true;
+    scan.error = '';
+    scan.result = null;
+    var token = scan.token;
+    updateScanTools();
+    resetScanResultArea();
+    setScanProgress('正在准备照片…', 0.04);
+
+    SMOCR.prepareCanvas(scan.file, scan.rotation).then(function (canvas) {
+      if (!scan || scan.token !== token) return null;
+      showScanCanvas(canvas);
+      setScanProgress('正在加载识字模型…第一次会慢一点（约 12MB），以后就快了', 0.08);
+      return SMOCR.recognizeCanvas(canvas, function (m) {
+        if (!scan || scan.token !== token) return;
+        var st = (m && m.status) || '';
+        var pct = m && typeof m.progress === 'number' ? m.progress : 0;
+        if (/recognizing text/i.test(st)) {
+          setScanProgress('正在识别货单上的字…', 0.25 + pct * 0.75);
+        } else if (/loading language/i.test(st)) {
+          setScanProgress('正在加载识字模型…第一次会慢一点（约 12MB），以后就快了', 0.08 + pct * 0.12);
+        } else if (/initializing|loading tesseract core|loading script/i.test(st)) {
+          setScanProgress('正在准备识字引擎…', 0.04 + pct * 0.04);
+        }
+      });
+    }).then(function (res) {
+      if (!res || !scan || scan.token !== token) return;
+      scan.busy = false;
+      scan.confidence = res.confidence || 0;
+      scan.rawText = res.text || '';
+      var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
+      scan.result = SMOCR.parseReceiptText(scan.rawText, { today: getToday(), suppliers: names });
+      renderScanResult();
+      updateScanTools();
+    }).catch(function (err) {
+      if (!scan || scan.token !== token) return;
+      scan.busy = false;
+      var msg = (err && err.message) || '识别失败，请换一张更清楚的照片再试';
+      if (location.protocol === 'file:' && /worker|script|security/i.test(String(msg))) {
+        msg = '直接双击打开的网页不能启动识字引擎。请用手机或电脑打开在线网址后再识别，或者手动填写进货。';
+      } else if (/worker|script|network|fetch|load|importScripts/i.test(String(msg))) {
+        try { SMOCR.resetWorker(); } catch (e) {}
+        msg = '识字引擎没有加载成功，请检查网络后再点“重新识别”';
+      }
+      scan.error = msg;
+      renderScanError();
+      updateScanTools();
+    });
+  }
+
+  function renderScanResult() {
+    var box = $('#scanResult');
+    if (!box || !scan || !scan.result) return;
+    var prog = $('#scanProgress');
+    if (prog) prog.hidden = true;
+    var r = scan.result;
+    var textLen = String(scan.rawText || '').replace(/\s+/g, '').length;
+    var weak = !r.supplier || !r.amount || textLen < 10 || scan.confidence < 45;
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="scan-head">' + icon('check') + '<b>认出来了，请核对一下</b></div>' +
+      (weak ? '<div class="scan-warn">' + icon('info') + '<span>照片有点模糊，或者有些字没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍。</span></div>' : '') +
+      '<dl class="scan-list">' +
+        '<div><dt>供应商</dt><dd>' + (r.supplier ? esc(r.supplier) : '<em>没认出来，待填</em>') + '</dd></div>' +
+        '<div><dt>进货日期</dt><dd>' + esc(S.dateCN(r.date)) + '</dd></div>' +
+        '<div><dt>进货金额</dt><dd class="num">' + (r.amount > 0 ? esc(S.fmtMoney(r.amount)) : '<em>没认出来，待填</em>') + '</dd></div>' +
+        '<div><dt>货品明细</dt><dd>' + (r.note ? esc(r.note) : '<span class="scan-muted">没认出来，可以不填</span>') + '</dd></div>' +
+        '<div><dt>付款情况</dt><dd>' + (r.paid ? '货单上写着已付款' : '未付款（没付会自动记进应付货款）') + '</dd></div>' +
+      '</dl>' +
+      '<button type="button" class="btn btn-primary btn-lg scan-apply" data-action="scan-apply">' + icon('arrow-right') + ' 用这些信息填进货单</button>' +
+      '<details class="scan-raw"><summary>看看识别到的原始文字</summary><pre>' + esc(String(scan.rawText || '').trim() || '（没有识别到文字）') + '</pre></details>';
+  }
+
+  function renderScanError() {
+    var box = $('#scanResult');
+    if (!box || !scan) return;
+    var prog = $('#scanProgress');
+    if (prog) prog.hidden = true;
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="scan-warn">' + icon('info') + '<span>' + esc(scan.error || '识别失败，请换一张再试') + '</span></div>' +
+      '<div class="scan-err-actions">' +
+        '<button type="button" class="btn btn-primary" data-action="scan-retry">重新识别</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="scan-repick">换一张照片</button>' +
+      '</div>';
+  }
+
+  function rotateScan() {
+    if (!scan || scan.busy) return;
+    scan.rotation = (scan.rotation + 90) % 360;
+    scan.token += 1;
+    runScanOcr();
+  }
+
+  function retryScan() {
+    if (!scan || scan.busy) return;
+    scan.token += 1;
+    runScanOcr();
+  }
+
+  function applyScanResult() {
+    if (!scan || !scan.result) return;
+    var r = scan.result;
+    closeSheet(true);
+    openPurchaseSheet(null, '', {
+      supplier: r.supplier, amount: r.amount, date: r.date,
+      paid: r.paid, payDate: r.payDate, note: r.note, scanned: true
     });
   }
 
@@ -1931,6 +2135,7 @@
       opt('delivery', 'blue', 'truck', '记一笔送货', '送出去的货，没给钱就选“未结清”') +
       (debt.total > 0 ? opt('collect', 'green', 'coins', '收一笔欠款', debt.customers + ' 位客户还欠 ' + S.fmtMoney(debt.total)) : '') +
       opt('purchase', 'gold', 'box', '记一笔进货', '进了多少货，没付钱就选“未付款”') +
+      opt('scan', 'gold', 'file', '拍货单识别', '拍下供应商的货单，自动填好进货') +
       (pay.total > 0 ? opt('pay', 'green', 'box', '付一笔货款', pay.suppliers + ' 家还欠 ' + S.fmtMoney(pay.total)) : '') +
     '</div>';
     openSheet({
@@ -1943,6 +2148,7 @@
             if (type === 'income') openIncomeSheet(t);
             else if (type === 'delivery') openDeliverySheet();
             else if (type === 'purchase') openPurchaseSheet();
+            else if (type === 'scan') openScanPicker();
             else if (type === 'pay') {
               ui.supplierTab = 'purchases'; ui.supplierStatus = 'unpaid';
               navigate('suppliers');
@@ -2707,6 +2913,11 @@
       case 'add-customer': openCustomerSheet(); break;
       case 'add-supplier': openSupplierSheet(); break;
       case 'add-purchase': openPurchaseSheet(); break;
+      case 'scan-purchase': openScanPicker(); break;
+      case 'scan-repick': openScanPicker(); break;
+      case 'scan-rotate': rotateScan(); break;
+      case 'scan-retry': retryScan(); break;
+      case 'scan-apply': applyScanResult(); break;
       case 'open-customer': openCustomerSheet(el.getAttribute('data-id'), el.getAttribute('data-name')); break;
       case 'open-customer-by-name': openCustomerSheet('', el.getAttribute('data-name')); break;
       case 'open-supplier': openSupplierSheet(el.getAttribute('data-id'), el.getAttribute('data-name')); break;
@@ -2850,6 +3061,14 @@
         var f = e.target.files && e.target.files[0];
         e.target.value = '';
         handleImportFile(f);
+      });
+    }
+    var sf = $('#scanFile');
+    if (sf) {
+      sf.addEventListener('change', function (e) {
+        var f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        handleScanFile(f);
       });
     }
 
