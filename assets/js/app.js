@@ -2813,6 +2813,10 @@
       snapshot();
       state.shopName = name;
       persistAndRender();
+      // 店名改完立刻同步，不等 1.5 秒防抖，避免刚改完就退出导致云端还是旧名字
+      if (window.SMCloud && SMCloud.isConfigured() && typeof SMCloud.syncNow === 'function' && SMCloud.getUser && SMCloud.getUser()) {
+        SMCloud.syncNow().catch(function () {});
+      }
       toast('店名已改成“' + name + '”', { actions: [{ label: '撤销', fn: undoLast }] });
     }
     if (e.target && e.target.id === 'cloudForm') {

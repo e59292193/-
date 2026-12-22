@@ -121,8 +121,17 @@
         if (!seen[x.id]) { out[key].push(clone(x)); seen[x.id] = true; }
       });
     });
-    if ((!out.shopName || out.shopName === '我家超市') && local.shopName && local.shopName !== '我家超市') {
-      out.shopName = local.shopName;
+    // 店名：两边都改过时，以最后改动的一边为准。
+    // 之前只要云端不是默认名就无条件用云端，导致“刚改完店名、还没来得及上传就退出”时，
+    // 下次打开会被云端旧名字覆盖回去。
+    var DEFAULT_NAME = '我家超市';
+    var localName = local.shopName && local.shopName !== DEFAULT_NAME ? local.shopName : '';
+    var cloudName = out.shopName && out.shopName !== DEFAULT_NAME ? out.shopName : '';
+    if (localName || cloudName) {
+      var localTs = Date.parse(local.updatedAt || '') || 0;
+      var cloudTs = Date.parse(cloud.updatedAt || '') || 0;
+      if (localName && (!cloudName || localTs >= cloudTs)) out.shopName = localName;
+      else out.shopName = cloudName;
     }
     out.onboarded = true;
     out.updatedAt = new Date().toISOString();
@@ -163,6 +172,9 @@
     }).catch(function (err) {
       ctx.dirty = true;
       setStatus('error', friendlyError(err, '同步失败，稍后会自动重试'));
+      // 失败后自动重试，避免一次断网就再也传不上去
+      clearTimeout(ctx.timer);
+      ctx.timer = setTimeout(flush, 8000);
     });
   }
 
@@ -258,12 +270,30 @@
       ctx.onStatus = opts.onStatus || null;
       ctx.hooks = opts;
       client.auth.onAuthStateChange(function (event, session) {
-        if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+        if (event === 'TOKEN_REFRESHED') return; // 只是续期，不是新登录，不重新拉取覆盖本机
+        if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+          var uid = session && session.user ? session.user.id : null;
+          // 同一账号重复触发时，拉取已完成就不再覆盖本机改动
+          if (ctx.user && uid && ctx.user.id === uid && ctx.firstPullDone) return;
           onSignedIn(session);
         } else if (event === 'SIGNED_OUT') {
           onSignedOut();
         }
       });
+      // 手机切到后台 / 关闭页面前，把还没上传的改动立刻发出去
+      if (!ctx.unloadBound) {
+        ctx.unloadBound = true;
+        if (global.addEventListener) {
+          global.addEventListener('pagehide', function () {
+            if (ctx.user && ctx.dirty) flush();
+          });
+        }
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'hidden' && ctx.user && ctx.dirty) flush();
+          });
+        }
+      }
     },
 
     getUser: function () { return ctx.user; },
