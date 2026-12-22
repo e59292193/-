@@ -2450,3 +2450,26 @@ button.kpi:active { transform: scale(.985); }
 .scan-privacy .ico { width: 15px; height: 15px; flex: none; }
 .scan-filled-tip { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 14px; padding: 10px 12px; border-radius: 12px; background: var(--brand-soft); color: var(--brand-700); font-size: 13.5px; line-height: 1.5; }
 .scan-filled-tip .ico { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+
+/* ==========================================================================
+   进货记录 · 货品明细编辑
+   ========================================================================== */
+.pur-scan-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 12px; border: 1px dashed var(--brand-tint); border-radius: 14px; background: var(--brand-soft); }
+.pur-scan-row .field-hint { flex: 1 1 150px; font-size: 12.5px; color: var(--ink-2); }
+.pur-scan-row .btn { flex: none; }
+.item-rows { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.item-row { border: 1px solid var(--line); border-radius: 14px; background: var(--card-warm); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.item-row-top { display: flex; align-items: center; gap: 8px; }
+.item-row-top .item-name { flex: 1; min-width: 0; }
+.item-del { flex: none; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: #fff; color: var(--ink-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.item-del:hover { color: var(--red); border-color: #F1C4BF; background: var(--red-soft); }
+.item-del .ico { width: 17px; height: 17px; }
+.item-row-grid { display: grid; grid-template-columns: 1.05fr .85fr 1.05fr 1.1fr; gap: 8px; align-items: end; }
+.item-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.item-cell > span { font-size: 12px; color: var(--ink-3); padding-left: 2px; }
+.item-cell .input { padding: 9px 8px; font-size: 15px; min-height: 42px; text-align: center; }
+.item-sub b { display: flex; align-items: center; justify-content: flex-end; min-height: 42px; padding: 0 2px; font-size: 15px; color: var(--ink); white-space: nowrap; }
+.item-add { width: 100%; border-style: dashed; }
+@media (max-width: 380px) {
+  .item-row-grid { grid-template-columns: 1fr 1fr; }
+}

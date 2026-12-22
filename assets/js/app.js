@@ -1443,10 +1443,12 @@
     }
     var shown = list.slice(0, ui.supplierLimit || 30);
     var html = shown.map(function (p) {
+      var itemsText = S.purchaseItemsSummary(p.items);
+      var sub = itemsText ? (p.note ? itemsText + ' · ' + p.note : itemsText) : (p.note || (p.paid ? '已付款' : '未付款'));
       return '<div class="purchase-row">' +
         '<button type="button" class="purchase-main" data-action="edit-purchase" data-id="' + esc(p.id) + '">' +
           '<span class="purchase-date">' + S.dateCN(p.date) + '</span>' +
-          '<span class="purchase-info"><b>' + esc(p.supplier) + '</b><small>' + esc(p.note || (p.paid ? '已付款' : '未付款')) + '</small></span>' +
+          '<span class="purchase-info"><b>' + esc(p.supplier) + '</b><small>' + esc(sub) + '</small></span>' +
           '<span class="purchase-amt num">' + S.fmtMoney(p.amount) + '</span>' +
           '<span class="status-pill ' + (p.paid ? 'ok' : 'warn') + '">' + (p.paid ? '已付款' : '未付款') + '</span>' +
         '</button>' +
@@ -1732,6 +1734,25 @@
   }
 
   /** 记进货 / 改进货 */
+  /** 进货表单里的一行货品：名称、数量、单位、单价、小计 */
+  function purchaseItemRowHTML(it) {
+    it = it || {};
+    var qtyVal = it.qty > 0 ? S.fmtInput(it.qty) : '';
+    var priceVal = it.price > 0 ? S.fmtInput(it.price) : '';
+    return '<div class="item-row">' +
+      '<div class="item-row-top">' +
+        '<input type="text" class="input item-name" maxlength="20" autocomplete="off" placeholder="货品名称，比如大米" value="' + esc(it.name || '') + '" aria-label="货品名称">' +
+        '<button type="button" class="item-del" data-item-del aria-label="删除这一行货品" title="删除这一行">' + icon('close') + '</button>' +
+      '</div>' +
+      '<div class="item-row-grid">' +
+        '<label class="item-cell"><span>数量</span><input type="text" class="input item-qty" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(qtyVal) + '" aria-label="数量"></label>' +
+        '<label class="item-cell"><span>单位</span><input type="text" class="input item-unit" maxlength="4" autocomplete="off" placeholder="袋/箱" value="' + esc(it.unit || '') + '" aria-label="单位"></label>' +
+        '<label class="item-cell"><span>单价</span><input type="text" class="input item-price" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(priceVal) + '" aria-label="单价"></label>' +
+        '<div class="item-cell item-sub"><span>小计</span><b class="num">¥0</b></div>' +
+      '</div>' +
+    '</div>';
+  }
+
   function openPurchaseSheet(id, presetSupplier, prefill) {
     var t = getToday();
     var editing = id ? findPurchase(id) : null;
@@ -1742,9 +1763,15 @@
     var initSupplier = editing ? editing.supplier : (pre && pre.supplier ? pre.supplier : (presetSupplier || ''));
     var initAmount = editing ? S.fmtInput(editing.amount) : ((pre && pre.amount > 0) ? S.fmtInput(pre.amount) : '');
     var initDate = editing ? editing.date : ((pre && pre.date && S.isValidYMD(pre.date)) ? pre.date : t);
-    var initNote = editing ? editing.note : ((pre && pre.note) ? String(pre.note).slice(0, 60) : '');
+    var initNote = editing ? editing.note : ((pre && pre.note && !(pre.items && pre.items.length)) ? String(pre.note).slice(0, 60) : '');
+    var initItems = editing ? (editing.items || []) : ((pre && Array.isArray(pre.items)) ? pre.items : []);
+    var rowsHTML = initItems.length ? initItems.map(function (it) { return purchaseItemRowHTML(it); }).join('') : purchaseItemRowHTML({});
     var body = '<form id="purchaseForm" novalidate autocomplete="off">' +
       (pre ? '<div class="scan-filled-tip">' + icon('spark') + '<span>这些信息是从货单照片里认出来的，请对照货单核对一下，没问题再点保存。</span></div>' : '') +
+      '<div class="pur-scan-row">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-purchase-from-form">' + icon('file') + ' 拍货单照片，自动填</button>' +
+        '<span class="field-hint">拍下供应商的货单，自动认出供应商、货品、数量、单价和金额</span>' +
+      '</div>' +
       '<div class="field"><div class="field-label"><span>哪家供应商</span>' + (names.length ? '<small>点名字可直接填</small>' : '') + '</div>' +
         '<input type="text" class="input" id="purSupplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(initSupplier) + '" data-autofocus list="supplierDatalist">' +
         '<datalist id="supplierDatalist">' + names.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('') + '</datalist>' +
@@ -1752,8 +1779,13 @@
           return '<button type="button" class="chip-btn" data-chip-supplier="' + esc(n) + '">' + esc(n) + '</button>';
         }).join('') + '</div>' : '') +
       '</div>' +
-      '<div class="field"><div class="field-label"><span>进货金额</span><small>这次一共花了多少钱</small></div>' +
-        '<div class="amount-box"><span class="cur">¥</span><input type="text" id="purAmount" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(initAmount) + '" aria-label="进货金额"></div></div>' +
+      '<div class="field"><div class="field-label"><span>货品明细</span><small>送了哪些货、每种多少、单价多少</small></div>' +
+        '<div class="item-rows" id="purItems">' + rowsHTML + '</div>' +
+        '<button type="button" class="btn btn-ghost btn-sm item-add" id="purAddItem">' + icon('plus') + ' 添加一种货</button>' +
+      '</div>' +
+      '<div class="field"><div class="field-label"><span>进货金额</span><small>按货品明细自动算，也可以手动改</small></div>' +
+        '<div class="amount-box"><span class="cur">¥</span><input type="text" id="purAmount" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(initAmount) + '" aria-label="进货金额"></div>' +
+        '<p class="field-hint" id="purAmountHint">填好货品的数量和单价，这里会自动算合计。</p></div>' +
       '<div class="field"><div class="field-label"><span>进货日期</span>' +
         '<button type="button" class="pill-btn" data-pur-quick="' + t + '">今天</button></div>' +
         '<input type="date" class="input input-date" id="purDate" value="' + initDate + '" max="' + t + '"></div>' +
@@ -1766,8 +1798,8 @@
           '<div class="field-label"><span>付款日期</span></div>' +
           '<input type="date" class="input input-date" id="purPayDate" value="' + esc(initPayDate) + '" max="' + t + '"></div>' +
       '</div>' +
-      '<div class="field"><div class="field-label"><span>备注</span><small>选填，记一下进了什么货</small></div>' +
-        '<input type="text" class="input" id="purNote" maxlength="60" placeholder="比如：大米 10 袋、油 4 桶" value="' + esc(initNote) + '"></div>' +
+      '<div class="field"><div class="field-label"><span>备注</span><small>选填，其他要记的事</small></div>' +
+        '<input type="text" class="input" id="purNote" maxlength="60" placeholder="比如：送了 3 箱饮料、月底一起结账" value="' + esc(initNote) + '"></div>' +
       '<p class="form-error" id="purError" role="alert" hidden></p>' +
     '</form>';
     var foot = '<button type="submit" form="purchaseForm" class="btn btn-primary btn-lg" id="purSubmit">' + (editing ? '保存修改' : '保存') + '</button>' +
@@ -1812,12 +1844,88 @@
         choices.forEach(function (b) { b.addEventListener('click', function () { setPaid(b.getAttribute('data-value')); }); });
         [supplierInput, amountInput, noteInput].forEach(function (i) { i.addEventListener('input', clearErr); });
 
+        /* ---------- 货品明细：可增删改，自动算每行小计和合计金额 ---------- */
+        var itemsBox = $('#purItems', sheet), addItemBtn = $('#purAddItem', sheet);
+        function itemRows() { return $$('.item-row', itemsBox); }
+        function readItemRow(row) {
+          var nameEl = $('.item-name', row), qtyEl = $('.item-qty', row), unitEl = $('.item-unit', row), priceEl = $('.item-price', row);
+          var name = nameEl.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+          var qtyRaw = qtyEl.value.trim(), priceRaw = priceEl.value.trim();
+          var qty = qtyRaw === '' ? 0 : S.parseAmount(qtyRaw);
+          var price = priceRaw === '' ? 0 : S.parseAmount(priceRaw);
+          var unit = unitEl.value.trim().slice(0, 4);
+          return {
+            row: row, nameEl: nameEl, qtyEl: qtyEl, priceEl: priceEl,
+            name: name, qtyRaw: qtyRaw, priceRaw: priceRaw, qty: qty, price: price, unit: unit,
+            hasAny: !!(name || qtyRaw || priceRaw || unit)
+          };
+        }
+        function recalcFromItems() {
+          var sum = 0;
+          var anyFilled = false;
+          itemRows().forEach(function (row) {
+            var r = readItemRow(row);
+            if (r.hasAny) anyFilled = true;
+            var line = (isFinite(r.qty) && r.qty > 0 && isFinite(r.price) && r.price >= 0) ? S.round2(r.qty * r.price) : 0;
+            sum += line;
+            var subEl = $('.item-sub b', row);
+            if (subEl) subEl.textContent = S.fmtMoney(line);
+          });
+          sum = S.round2(sum);
+          // 有货品就自动更新金额；所有行都清空了就保留原金额，方便只填总额的记法
+          if (sum > 0) amountInput.value = S.fmtInput(sum);
+          else if (anyFilled) amountInput.value = '';
+          return sum;
+        }
+        itemsBox.addEventListener('input', function (e) {
+          clearErr();
+          if (e.target && e.target.closest && e.target.closest('.item-row')) recalcFromItems();
+        });
+        itemsBox.addEventListener('click', function (e) {
+          var del = e.target && e.target.closest ? e.target.closest('[data-item-del]') : null;
+          if (!del) return;
+          var row = del.closest('.item-row');
+          if (!row) return;
+          if (itemRows().length <= 1) {
+            // 只剩最后一行：不删空壳，只清空内容
+            $$('input', row).forEach(function (i) { i.value = ''; });
+          } else {
+            row.parentNode.removeChild(row);
+          }
+          recalcFromItems();
+          clearErr();
+        });
+        addItemBtn.addEventListener('click', function () {
+          itemsBox.insertAdjacentHTML('beforeend', purchaseItemRowHTML({}));
+          var rows = itemRows();
+          var last = rows[rows.length - 1];
+          var ni = last ? $('.item-name', last) : null;
+          if (ni) { try { ni.focus(); } catch (e) {} }
+          clearErr();
+        });
+        recalcFromItems();
+
         form.addEventListener('submit', function (e) {
           e.preventDefault();
           var supplier = supplierInput.value.trim().replace(/\s+/g, ' ').slice(0, 20);
           if (!supplier) { showErr('请填写供应商名字', supplierInput); return; }
+          // 先校验并收集货品明细
+          var items = [];
+          var rows = itemRows();
+          for (var ri = 0; ri < rows.length; ri++) {
+            var r = readItemRow(rows[ri]);
+            if (!r.name) {
+              if (r.qtyRaw || r.priceRaw) { showErr('第 ' + (ri + 1) + ' 行货品还没填名称', r.nameEl); return; }
+              continue;
+            }
+            if (!isFinite(r.qty) || r.qty <= 0) { showErr('货品“' + r.name + '”的数量要填大于 0 的数字', r.qtyEl); return; }
+            if (r.qty > 99999) { showErr('货品“' + r.name + '”的数量太大了，请检查一下', r.qtyEl); return; }
+            if (!isFinite(r.price) || r.price < 0) { showErr('货品“' + r.name + '”的单价要填数字（不填按 0 算）', r.priceEl); return; }
+            if (r.price > 99999999) { showErr('货品“' + r.name + '”的单价太大了，请检查一下', r.priceEl); return; }
+            items.push({ name: r.name, qty: S.round2(r.qty), unit: r.unit, price: S.round2(r.price) });
+          }
           var amount = S.parseAmount(amountInput.value);
-          if (isNaN(amount) || amount <= 0) { showErr('请填写进货金额，要大于 0', amountInput); return; }
+          if (isNaN(amount) || amount <= 0) { showErr('请填写进货金额，要大于 0（填好货品数量和单价会自动算）', amountInput); return; }
           if (amount > 99999999) { showErr('金额太大了，请检查是不是多输了几个 0', amountInput); return; }
           var dv = dateInput.value;
           if (!S.isValidYMD(dv)) { showErr('请选择进货日期', dateInput); return; }
@@ -1833,11 +1941,12 @@
           if (editing) {
             editing.supplier = supplier; editing.amount = amount; editing.date = dv;
             editing.paid = paid; editing.payDate = paid ? payDate : ''; editing.note = note;
+            editing.items = items;
             msg = '已保存：' + supplier + ' ' + S.fmtMoney(amount);
           } else {
             state.purchases.push({
               id: S.uid('p'), date: dv, supplier: supplier, amount: amount,
-              paid: paid, payDate: paid ? payDate : '', note: note, createdAt: nowIso()
+              paid: paid, payDate: paid ? payDate : '', note: note, items: items, createdAt: nowIso()
             });
             msg = paid ? '已记下进货 ' + S.fmtMoney(amount) : '已记下：欠 ' + supplier + ' ' + S.fmtMoney(amount) + ' 货款';
           }
@@ -2029,6 +2138,7 @@
     var r = scan.result;
     var textLen = String(scan.rawText || '').replace(/\s+/g, '').length;
     var weak = !r.supplier || !r.amount || textLen < 10 || scan.confidence < 45;
+    var itemsSummary = S.purchaseItemsSummary(r.items || []);
     box.hidden = false;
     box.innerHTML =
       '<div class="scan-head">' + icon('check') + '<b>认出来了，请核对一下</b></div>' +
@@ -2036,8 +2146,8 @@
       '<dl class="scan-list">' +
         '<div><dt>供应商</dt><dd>' + (r.supplier ? esc(r.supplier) : '<em>没认出来，待填</em>') + '</dd></div>' +
         '<div><dt>进货日期</dt><dd>' + esc(S.dateCN(r.date)) + '</dd></div>' +
+        '<div><dt>货品明细</dt><dd>' + (itemsSummary ? esc(itemsSummary) : (r.note ? esc(r.note) : '<span class="scan-muted">没认出来，可以到进货单里手动添加</span>')) + '</dd></div>' +
         '<div><dt>进货金额</dt><dd class="num">' + (r.amount > 0 ? esc(S.fmtMoney(r.amount)) : '<em>没认出来，待填</em>') + '</dd></div>' +
-        '<div><dt>货品明细</dt><dd>' + (r.note ? esc(r.note) : '<span class="scan-muted">没认出来，可以不填</span>') + '</dd></div>' +
         '<div><dt>付款情况</dt><dd>' + (r.paid ? '货单上写着已付款' : '未付款（没付会自动记进应付货款）') + '</dd></div>' +
       '</dl>' +
       '<button type="button" class="btn btn-primary btn-lg scan-apply" data-action="scan-apply">' + icon('arrow-right') + ' 用这些信息填进货单</button>' +
@@ -2077,7 +2187,7 @@
     closeSheet(true);
     openPurchaseSheet(null, '', {
       supplier: r.supplier, amount: r.amount, date: r.date,
-      paid: r.paid, payDate: r.payDate, note: r.note, scanned: true
+      paid: r.paid, payDate: r.payDate, note: r.note, items: r.items || [], scanned: true
     });
   }
 
@@ -2202,7 +2312,7 @@
         '<div class="more-col">' + accountCard + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.3' +
+      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.4' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';
@@ -3011,6 +3121,7 @@
       case 'add-supplier': openSupplierSheet(); break;
       case 'add-purchase': openPurchaseSheet(); break;
       case 'scan-purchase': openScanPicker(); break;
+      case 'scan-purchase-from-form': closeSheet(true); openScanPicker(); break;
       case 'scan-repick': openScanPicker(); break;
       case 'scan-rotate': rotateScan(); break;
       case 'scan-retry': retryScan(); break;

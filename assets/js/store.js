@@ -340,6 +340,21 @@
       if (seenP[pid]) pid = uid('p');
       seenP[pid] = true;
       var paid = !!q.paid;
+      // 货品明细：每种货 {name, qty, unit, price}，老记录没有 items 时为空数组
+      var items = [];
+      var rawItems = Array.isArray(q.items) ? q.items : [];
+      for (var ii = 0; ii < rawItems.length && items.length < 30; ii++) {
+        var it = rawItems[ii];
+        if (!it || typeof it !== 'object') continue;
+        var iname = typeof it.name === 'string' ? it.name.trim().slice(0, 20) : '';
+        if (!iname) continue;
+        var iqty = round2(Number(it.qty));
+        if (!isFinite(iqty) || iqty <= 0) continue;
+        var iprice = round2(Number(it.price));
+        if (!isFinite(iprice) || iprice < 0 || iprice > 99999999) iprice = 0;
+        var iunit = typeof it.unit === 'string' ? it.unit.trim().slice(0, 4) : '';
+        items.push({ name: iname, qty: iqty, unit: iunit, price: iprice });
+      }
       s.purchases.push({
         id: pid,
         date: q.date,
@@ -348,6 +363,7 @@
         paid: paid,
         payDate: paid ? (isValidYMD(q.payDate) ? q.payDate : q.date) : '',
         note: typeof q.note === 'string' ? q.note.trim().slice(0, 120) : '',
+        items: items,
         createdAt: typeof q.createdAt === 'string' && q.createdAt ? q.createdAt : q.date + 'T08:00:00.000Z'
       });
     }
@@ -375,6 +391,24 @@
     } catch (e) {
       return false;
     }
+  }
+
+  /** 货品明细的简短文字，例如：大米 10袋 × ¥50、食用油 4桶 × ¥60 */
+  function purchaseItemsSummary(items) {
+    if (!Array.isArray(items) || !items.length) return '';
+    return items.map(function (it) {
+      var q = (Number(it.qty) || 0) + (it.unit || '');
+      return it.name + ' ' + q + (Number(it.price) > 0 ? ' × ' + fmtMoneyShort(it.price) : '');
+    }).join('、');
+  }
+
+  /** 按货品明细算合计（数量 × 单价 之和） */
+  function purchaseItemsTotal(items) {
+    var sum = 0;
+    (items || []).forEach(function (it) {
+      sum += (Number(it.qty) || 0) * (Number(it.price) || 0);
+    });
+    return round2(sum);
   }
 
   /** 切换当前使用的账本存储键（家庭账号 / 测试账号的账本分开存放，互不影响） */
@@ -1213,6 +1247,7 @@
     customerStats: customerStats, customerProfiles: customerProfiles,
     supplierStats: supplierStats, supplierProfiles: supplierProfiles,
     payablesSummary: payablesSummary, purchaseMonthTotal: purchaseMonthTotal,
+    purchaseItemsSummary: purchaseItemsSummary, purchaseItemsTotal: purchaseItemsTotal,
     // 示例与导入导出
     generateSampleData: generateSampleData, csvDeliveries: csvDeliveries, csvDaily: csvDaily,
     csvPurchases: csvPurchases, buildBackup: buildBackup, parseBackup: parseBackup, avatarColor: avatarColor

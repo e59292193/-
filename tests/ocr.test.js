@@ -39,6 +39,10 @@ test('典型送货单：店名、日期、合计金额、货品明细都认出�
   assert.strictEqual(r.paid, false);
   assert.strictEqual(r.payDate, '');
   assert.strictEqual(r.note, '大米 10袋、食用油 4桶');
+  assert.deepStrictEqual(r.items, [
+    { name: '大米', qty: 10, unit: '袋', price: 50 },
+    { name: '食用油', qty: 4, unit: '桶', price: 60 }
+  ]);
 });
 
 test('OCR 在字和数字之间插空格、中文年月日也能认；写着“已结清”算已付款', () => {
@@ -53,6 +57,10 @@ test('OCR 在字和数字之间插空格、中文年月日也能认；写着“�
   assert.strictEqual(r.date, '2026-12-20');
   assert.strictEqual(r.amount, 1350);
   assert.strictEqual(r.note, '东北大米 20袋、花生油 6桶');
+  assert.deepStrictEqual(r.items, [
+    { name: '东北大米', qty: 20, unit: '袋', price: 48 },
+    { name: '花生油', qty: 6, unit: '桶', price: 65 }
+  ]);
   assert.strictEqual(r.paid, true);
   assert.strictEqual(r.payDate, TODAY);
 });
@@ -90,6 +98,38 @@ test('货物有多行是“名称 数量 单价 金额”没有单位时，也�
 合计 740 元`);
   assert.strictEqual(r.amount, 740);
   assert.strictEqual(r.note, '大米 10、豆油 4');
+});
+
+test('没有单位、只有“名称 数量 单价 金额”的表格也能认出每种货和单价', () => {
+  const r = parse(`1 大米 10 50 500
+2 豆油 4 60 240
+合计 740 元`);
+  assert.strictEqual(r.amount, 740);
+  assert.strictEqual(r.note, '大米 10、豆油 4');
+  assert.deepStrictEqual(r.items, [
+    { name: '大米', qty: 10, unit: '', price: 50 },
+    { name: '豆油', qty: 4, unit: '', price: 60 }
+  ]);
+});
+
+test('表头只有“单价”列时，单个数字按单价认；只有“金额”列时，按金额÷数量算单价', () => {
+  const r1 = parse(`旺旺副食
+日期：2026-12-22
+品名 数量 单价
+大米 2袋 45
+豆油 1桶 60
+合计 150 元`);
+  assert.deepStrictEqual(r1.items, [
+    { name: '大米', qty: 2, unit: '袋', price: 45 },
+    { name: '豆油', qty: 1, unit: '桶', price: 60 }
+  ]);
+  const r2 = parse(`旺旺副食
+品名 数量 金额
+大米 2袋 90
+合计 90 元`);
+  assert.deepStrictEqual(r2.items, [
+    { name: '大米', qty: 2, unit: '袋', price: 45 }
+  ]);
 });
 
 test('全角数字和符号（１２３４．５）也能认', () => {

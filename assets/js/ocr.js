@@ -205,18 +205,35 @@
     return '';
   }
 
-  /* ---------- 货品明细（备注，最多 60 字） ---------- */
+  /* ---------- 货品明细：每种货 {name, qty, unit, price} ---------- */
 
   var ITEM_STOP = /^(品名|商品|货品|名称|序号|规格|型号|单位|数量|单价|金额|小计|合计|总计|备注|送货单|销售单|出库单|入库单|配送单|发货单|收据|序号品名)/;
-  var UNIT_WORD = '袋|箱|件|桶|包|斤|公斤|kg|KG|提|盒|瓶|个|支|条|罐|对|双|张|卷|台|套|把|筐|份|板|扎|捆|只|杯|壶|桶';
+  var UNIT_WORD = '袋|箱|件|桶|包|斤|公斤|kg|KG|提|盒|瓶|个|支|条|罐|对|双|张|卷|台|套|把|筐|份|板|扎|捆|只|杯|壶';
 
-  function parseNote(lines) {
+  /** 把货品行后面剩下的文字拆成一个个独立数字（不把空格当千分位，避免把“50 500.00”并成 50500） */
+  function numberTokens(rest) {
+    var out = [];
+    var re = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/g;
+    var m;
+    while ((m = re.exec(rest))) {
+      out.push({ value: parseFloat(m[0].replace(/,/g, '')), decimals: m[2] ? m[2].length : 0 });
+    }
+    return out;
+  }
+
+  /**
+   * 从货单文字里提取货品明细。
+   * 常见表格列：品名 数量 单位 单价 金额 → 例如 “大米 10袋 50 500.00” 或 “1 大米 10 袋 50 500.00”
+   */
+  function parseItems(lines, fullText) {
     var items = [];
+    var hasPriceCol = /(单价|进价|价钱|价格)/.test(fullText);
+    var hasAmountCol = /(金额|小计|总价)/.test(fullText);
     lines.forEach(function (line) {
       var c = compact(line);
       if (/(合计|总计|小计|大写|应收|应付|实收|实付|优惠|找零|日期|电话|手机|地址|单号|编号|签字|签收|制单|开单|收款|付款|微信|支付宝|银行|账号|税号)/.test(c)) return;
       if (!/\d/.test(line)) return;
-      var m = line.match(new RegExp('^\\s*(?:\\d{1,2}[\\.,、\\)）]?\\s+)?([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9（）()\\/#\\-]{1,11}?)\\s+(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_WORD + ')?'));
+      var m = line.match(new RegExp('^\\s*(?:\\d{1,2}[\\.,、\\)）]?\\s+)?([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9（）()\\/#\\-]{1,11}?)\\s+(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_WORD + ')?(.*)$'));
       if (!m) return;
       var name = m[1];
       if (ITEM_STOP.test(name) || ITEM_STOP.test(compact(name))) return;
@@ -224,13 +241,38 @@
       var qty = Number(m[2]);
       if (!(qty > 0) || qty > 99999) return;
       var unit = m[3] || '';
-      // 没有单位时，至少要有数量和单价/金额两个数字，避免把“乱码 123”当成货品
-      if (!unit && extractNumbers(line).length < 2) return;
-      var label = name + ' ' + m[2] + unit;
-      if (items.indexOf(label) < 0) items.push(label);
+      var nums = numberTokens(m[4] || '');
+      if (!unit && nums.length === 0) return;
+      // 没有单位、后面也只有一个数字时，只有表头明确写了“单价/金额”才敢认，避免把“乱码 123”当成货品
+      if (!unit && nums.length === 1 && !hasPriceCol && !hasAmountCol) return;
+      var price = 0;
+      if (nums.length >= 2) {
+        price = nums[0].value; // 第一列单价，第二列金额（金额由数量×单价自动算）
+      } else if (nums.length === 1) {
+        if (hasAmountCol && !hasPriceCol) price = nums[0].value / qty;
+        else price = nums[0].value;
+      }
+      price = Math.round(price * 100) / 100;
+      if (!(price >= 0) || price > 99999999) price = 0;
+      var dup = items.some(function (x) {
+        return x.name === name && x.qty === qty && x.unit === unit && x.price === price;
+      });
+      if (dup) return;
+      items.push({
+        name: name.slice(0, 20),
+        qty: Math.round(qty * 100) / 100,
+        unit: unit.slice(0, 4),
+        price: price
+      });
     });
-    var note = items.slice(0, 6).join('、');
-    return note.slice(0, 60);
+    return items.slice(0, 30);
+  }
+
+  function itemsToNote(items) {
+    if (!items || !items.length) return '';
+    return items.map(function (it) {
+      return it.name + ' ' + it.qty + (it.unit || '');
+    }).join('、').slice(0, 60);
   }
 
   /* ---------- 是否已付款 ---------- */
@@ -246,7 +288,7 @@
    * 解析 OCR 识别出来的货单文字。
    * @param {string} text OCR 原始文字
    * @param {{today?: string, suppliers?: string[]}} opts today: YYYY-MM-DD（默认今天）；suppliers: 已建档供应商名
-   * @returns {{supplier:string, date:string, amount:number, paid:boolean, payDate:string, note:string}}
+   * @returns {{supplier:string, date:string, amount:number, paid:boolean, payDate:string, note:string, items:Array<{name:string,qty:number,unit:string,price:number}>}}
    */
   function parseReceiptText(text, opts) {
     opts = opts || {};
@@ -257,14 +299,16 @@
     var amount = parseAmount(lines);
     var supplier = parseSupplier(lines, fullText, opts.suppliers || []);
     var paid = parsePaid(fullText);
-    var note = parseNote(lines);
+    var items = parseItems(lines, fullText);
+    var note = itemsToNote(items);
     return {
       supplier: supplier,
       date: date,
       amount: amount,
       paid: paid,
       payDate: paid ? today : '',
-      note: note
+      note: note,
+      items: items
     };
   }
 

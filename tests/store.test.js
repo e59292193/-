@@ -330,6 +330,38 @@ test('示例数据不变量与规模', () => {
   console.log('    示例规模：送货 ' + s.deliveries.length + ' 笔，日收入 ' + Object.keys(s.daily).length + ' 天，本月合计 ' + S.fmtMoney(st.total) + '，欠款 ' + S.fmtMoney(debt.total) + '（' + debt.customers + ' 位客户），近 6 月：' + months.map(m => S.fmtCompact(m.total)).join(' / '));
 });
 
+test('进货货品明细：规范化、自动合计与文字摘要', () => {
+  const st = S.normalizeState({
+    deliveries: [], daily: {}, shopName: '我家超市', onboarded: true,
+    purchases: [
+      {
+        id: 'p1', date: '2026-12-22', supplier: '鲜丰蔬菜批发部', amount: 740, paid: false,
+        items: [
+          { name: ' 大米 ', qty: '10', unit: ' 袋 ', price: '50' },
+          { name: '食用油', qty: 4, unit: '桶', price: 60 },
+          { name: '', qty: 1, price: 2 },
+          { name: '坏数据', qty: 0, price: 5 },
+          { name: '零元赠品', qty: 2, unit: '包', price: -3 }
+        ]
+      },
+      { id: 'p2', date: '2026-12-21', supplier: '老供应商', amount: 88, paid: true, note: '老记录没有 items' }
+    ]
+  });
+  assert.strictEqual(st.purchases.length, 2);
+  const p1 = st.purchases.find((p) => p.id === 'p1');
+  assert.deepStrictEqual(p1.items, [
+    { name: '大米', qty: 10, unit: '袋', price: 50 },
+    { name: '食用油', qty: 4, unit: '桶', price: 60 },
+    { name: '零元赠品', qty: 2, unit: '包', price: 0 }
+  ]);
+  assert.strictEqual(S.purchaseItemsTotal(p1.items), 740);
+  assert.strictEqual(S.purchaseItemsSummary(p1.items), '大米 10袋 × ¥50、食用油 4桶 × ¥60、零元赠品 2包');
+  const p2 = st.purchases.find((p) => p.id === 'p2');
+  assert.deepStrictEqual(p2.items, [], '老记录没有 items 时补空数组');
+  assert.strictEqual(S.purchaseItemsTotal(p2.items), 0);
+  assert.strictEqual(S.purchaseItemsSummary(p2.items), '');
+});
+
 test('账号切换：家庭账号与测试账号的账本分开存储，互不影响', () => {
   const mem = {};
   const fake = {
