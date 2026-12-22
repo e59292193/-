@@ -1,6 +1,6 @@
 /*!
  * 我家超市账本 · 页面与交互
- * 纯原生 JS，无需构建；数据保存在浏览器 localStorage（登录后自动同步到云端），示例模式只在内存中。
+ * 纯原生 JS，无需构建；数据保存在浏览器 localStorage，打开页面自动登录家庭固定账号并同步到云端，示例模式只在内存中。
  */
 (function () {
   'use strict';
@@ -1846,35 +1846,16 @@
     var cloud = window.SMCloud;
     var cloudCard = '';
     if (cloud && cloud.isConfigured()) {
-      var user = cloud.getUser();
-      if (user) {
-        var email = String(user.email || '已登录账号');
-        cloudCard = '<section class="card">' +
-          '<div class="card-head"><div><h3 class="card-title">云端备份</h3><p class="card-desc">登录后在手机和电脑上打开，账本自动保持一致</p></div></div>' +
-          '<div class="backup-status ' + cloud.statusClass() + '">' + icon('shield') + '<span>已登录：' + esc(email) + '</span></div>' +
-          '<p class="field-hint">同步状态：<b id="cloudStatus">' + esc(cloud.statusText()) + '</b></p>' +
-          '<div class="backup-grid">' +
-            '<button type="button" class="backup-btn" data-action="cloud-sync"><span class="backup-btn-ico">' + icon('download') + '</span><span class="backup-btn-text"><b>立即同步</b><small>把本机账本传到云端</small></span></button>' +
-            '<button type="button" class="backup-btn" data-action="cloud-signout"><span class="backup-btn-ico green">' + icon('undo') + '</span><span class="backup-btn-text"><b>退出登录</b><small>退出后只保存在本机</small></span></button>' +
-          '</div>' +
-        '</section>';
-      } else {
-        cloudCard = '<section class="card">' +
-          '<div class="card-head"><div><h3 class="card-title">云端备份</h3><p class="card-desc">注册并登录后，账本会自动上传到云端</p></div></div>' +
-          '<form class="settings-form" id="cloudForm" autocomplete="on">' +
-            '<input type="hidden" id="cloudMode" value="signin">' +
-            '<div class="settings-row">' +
-              '<input type="email" class="input" id="cloudEmail" placeholder="邮箱地址" autocomplete="email" aria-label="邮箱地址" required>' +
-              '<input type="password" class="input" id="cloudPassword" placeholder="密码（至少 6 位）" autocomplete="current-password" aria-label="密码" required>' +
-            '</div>' +
-            '<div class="settings-row">' +
-              '<button type="submit" class="btn btn-primary" data-action="cloud-mode" data-cloud-mode="signin">登录</button>' +
-              '<button type="submit" class="btn btn-ghost" data-action="cloud-mode" data-cloud-mode="signup">注册新账号</button>' +
-            '</div>' +
-            '<p class="field-hint">注册后去邮箱点一下确认链接，再回来登录。可以不登录，直接在本机记账；不登录时数据不会上传。</p>' +
-          '</form>' +
-        '</section>';
-      }
+      var logged = !!cloud.getUser();
+      cloudCard = '<section class="card">' +
+        '<div class="card-head"><div><h3 class="card-title">云端自动备份</h3><p class="card-desc">打开网页就自动连上云端，手机、电脑看到的是同一本账</p></div></div>' +
+        '<div class="backup-status ' + cloud.statusClass() + '">' + icon('shield') + '<span id="cloudStatus">' + esc(cloud.statusText()) + '</span></div>' +
+        '<div class="backup-grid" id="cloudGrid"' + (logged ? ' style="grid-template-columns:1fr"' : '') + '>' +
+          '<button type="button" class="backup-btn" data-action="cloud-sync"><span class="backup-btn-ico">' + icon('download') + '</span><span class="backup-btn-text"><b>立即同步</b><small>把本机账本马上存到云端</small></span></button>' +
+          '<button type="button" class="backup-btn" data-action="cloud-reconnect"' + (logged ? ' hidden' : '') + '><span class="backup-btn-ico green">' + icon('undo') + '</span><span class="backup-btn-text"><b>重新连接</b><small>连不上时点这里</small></span></button>' +
+        '</div>' +
+        '<p class="field-hint">家庭账号已自动记住，登录状态保存在这台设备上，不用每次输入账号密码。</p>' +
+      '</section>';
     }
 
     var moduleCard = '<section class="card">' +
@@ -1895,7 +1876,7 @@
         '<button type="button" class="backup-btn" data-action="csv-daily"><span class="backup-btn-ico gold">' + icon('table') + '</span><span class="backup-btn-text"><b>导出收入表格</b><small>Excel 可打开</small></span></button>' +
         '<button type="button" class="backup-btn" data-action="csv-purchases"><span class="backup-btn-ico blue">' + icon('table') + '</span><span class="backup-btn-text"><b>导出进货表格</b><small>Excel 可打开</small></span></button>' +
       '</div>' +
-      '<p class="backup-note"><b>为什么要导出？</b> 没登录时账本只在这台设备的浏览器里，不会上传；登录后会同步到云端。建议仍然定期导出一份：换手机、清理浏览器前，先点“导出备份”把文件存好，到新设备打开本网页点“导入备份”就能恢复。</p>' +
+      '<p class="backup-note"><b>为什么要导出？</b> 账本会自动保存，并在连上云端后同步到家庭账号（手机、电脑打开都是同一本账）。建议仍然隔一段时间点“导出备份”存一份文件：换手机、清理浏览器前多一层保险，到新设备打开本网页点“导入备份”就能恢复。</p>' +
     '</section>';
 
     var helpCard = '<section class="card">' +
@@ -1923,7 +1904,7 @@
         '<div class="more-col">' + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · 登录后可云端同步 · 不用联网也能记 · v1.1' +
+      '<p class="about-line">我家超市账本 · 自动保存并云端同步 · 不用联网也能记 · v1.2' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';
@@ -2615,12 +2596,24 @@
     el.textContent = SMCloud.statusText();
     var box = el.closest('.backup-status');
     if (box) box.className = 'backup-status ' + SMCloud.statusClass();
+    var logged = !!SMCloud.getUser();
+    var rc = $('[data-action="cloud-reconnect"]');
+    if (rc) rc.hidden = logged;
+    var grid = $('#cloudGrid');
+    if (grid) grid.style.gridTemplateColumns = logged ? '1fr' : '';
   }
 
   function handleCloudSync() {
     var cloud = window.SMCloud;
     if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
-    if (!cloud.getUser()) { toast('请先登录云端账号', { type: 'error' }); return; }
+    if (!cloud.getUser()) {
+      toast('正在连接云端…');
+      cloud.autoSignIn().then(function (ok) {
+        if (!ok) { toast('暂时连不上云端，账本已保存在本机', { type: 'error' }); return; }
+        return cloud.syncNow().then(function () { toast('已同步到云端'); });
+      });
+      return;
+    }
     cloud.syncNow().then(function () {
       toast('已同步到云端');
       onCloudStatus();
@@ -2629,22 +2622,13 @@
     });
   }
 
-  function handleCloudSignOut() {
+  function handleCloudReconnect() {
     var cloud = window.SMCloud;
-    if (!cloud || !cloud.getUser()) return;
-    openConfirm({
-      title: '退出云端登录？',
-      text: '退出后账本仍留在这台设备上，只是不再自动上传。下次登录会自动同步。',
-      confirmText: '退出登录',
-      danger: true,
-      onConfirm: function () {
-        cloud.signOut().then(function () {
-          toast('已退出登录');
-          renderPage();
-        }).catch(function (err) {
-          toast((err && err.message) || '退出失败', { type: 'error' });
-        });
-      }
+    if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
+    toast('正在连接云端…');
+    cloud.autoSignIn().then(function (ok) {
+      if (ok) { toast('已连上云端，账本会自动保存'); renderPage(); }
+      else toast('暂时连不上云端，账本已保存在本机，稍后会自动重试', { type: 'error', duration: 5000 });
     });
   }
 
@@ -2745,13 +2729,8 @@
       case 'customer-search-clear': ui.customerKeyword = ''; renderPage(); break;
       case 'supplier-search-clear': ui.supplierKeyword = ''; renderPage(); break;
       case 'csv-purchases': exportCsvPurchases(); break;
-      case 'cloud-mode': {
-        var modeEl = $('#cloudMode');
-        if (modeEl) modeEl.value = el.getAttribute('data-cloud-mode') || 'signin';
-        break;
-      }
       case 'cloud-sync': handleCloudSync(); break;
-      case 'cloud-signout': handleCloudSignOut(); break;
+      case 'cloud-reconnect': handleCloudReconnect(); break;
       case 'backup-export': exportBackup(); break;
       case 'backup-import': {
         var fi = $('#importFile');
@@ -2818,33 +2797,6 @@
         SMCloud.syncNow().catch(function () {});
       }
       toast('店名已改成“' + name + '”', { actions: [{ label: '撤销', fn: undoLast }] });
-    }
-    if (e.target && e.target.id === 'cloudForm') {
-      e.preventDefault();
-      var cloud = window.SMCloud;
-      if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
-      var emailEl = $('#cloudEmail'), pwEl = $('#cloudPassword');
-      var email = emailEl ? emailEl.value.trim() : '';
-      var password = pwEl ? pwEl.value : '';
-      if (!email || !password) { toast('请填写邮箱和密码', { type: 'error' }); return; }
-      if (password.length < 6) { toast('密码至少 6 位', { type: 'error' }); return; }
-      var modeEl = $('#cloudMode');
-      var mode = modeEl ? modeEl.value : 'signin';
-      var btn = e.submitter || (document.activeElement && document.activeElement.closest ? document.activeElement.closest('button[type="submit"]') : null);
-      if (btn) btn.disabled = true;
-      var task = mode === 'signup' ? cloud.signUp(email, password) : cloud.signIn(email, password);
-      task.then(function (res) {
-        if (res && res.needsConfirmation) {
-          toast('注册成功！请去邮箱点一下确认链接，然后回来登录', { duration: 8000 });
-        } else {
-          toast('登录成功，正在同步账本…');
-          renderPage();
-        }
-      }).catch(function (err) {
-        toast((err && err.message) || '操作失败，请稍后再试', { type: 'error', duration: 5000 });
-      }).then(function () {
-        if (btn) btn.disabled = false;
-      });
     }
   }
 
@@ -2927,9 +2879,10 @@
         },
         setState: function (next) {
           realState = next;
+          S.saveState(realState);
+          // 正在看示例账本时只更新本机账本，不打断预览；退出示例后自然看到云端内容
+          if (isDemo) return;
           state = next;
-          isDemo = false;
-          S.saveState(state);
           hideWelcome();
           hideDemoBanner();
           resetUiAfterDataChange();

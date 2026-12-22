@@ -3,34 +3,36 @@
  * 依赖：assets/vendor/supabase-js.js、assets/js/cloud-config.js、assets/js/store.js
  *
  * 约定：
- *   1. 未登录时完全离线，行为与原来一样（数据只在本机）；
- *   2. 登录后首次同步：本机账本与云端账本取并集，避免旧设备数据丢失；
- *   3. 之后云端为准：本机每次改动自动覆盖写云端；其他设备改动则拉取覆盖本机；
- *   4. 所有读写都通过后端 RPC 的 auth.uid() 校验，只能访问自己的账本。
+ *   1. 全家只用一个固定家庭账号（配置在 cloud-config.js），打开页面自动登录，不用手动输入；
+ *   2. 登录状态由 supabase-js 保存在本机 localStorage，令牌过期会自动续期；续不上时用固定账号静默重登；
+ *   3. 登录后首次同步：本机账本与云端账本取并集，避免旧设备数据丢失；
+ *   4. 之后云端为准：本机每次改动自动覆盖写云端；其他设备改动则拉取覆盖本机；
+ *   5. 所有读写都通过后端 RPC 的 auth.uid() 校验，只能访问自己的账本。
  */
 (function (global) {
   'use strict';
 
   var cfg = global.SMCloudConfig;
   var S = global.SMStore;
+  var hasFixedAccount = !!(cfg && cfg.account && cfg.password);
 
   function noop() {}
   function stub(reason) {
     global.SMCloud = {
       isConfigured: function () { return false; },
-      init: noop, markDirty: noop, syncNow: noop,
+      hasFixedAccount: function () { return false; },
+      getAccountEmail: function () { return ''; },
+      init: noop, markDirty: noop, syncNow: noop, autoSignIn: function () { return Promise.resolve(false); },
       getStatus: function () { return { state: 'local', message: reason || '未配置云端' }; },
       statusText: function () { return reason || '未配置云端'; },
+      statusClass: function () { return 'warn'; },
       getUser: function () { return null; },
-      getLastSyncedAt: function () { return ''; },
-      signIn: function () { return Promise.reject(new Error('未配置云端')); },
-      signUp: function () { return Promise.reject(new Error('未配置云端')); },
-      signOut: function () { return Promise.resolve(); }
+      getLastSyncedAt: function () { return ''; }
     };
   }
 
   if (!cfg || !cfg.url || !cfg.key || !global.supabase || !global.supabase.createClient) {
-    stub('云端组件未加载，当前仅保存在本机');
+    stub('云端组件未加载，当前只保存在本机');
     return;
   }
 
@@ -44,16 +46,19 @@
       }
     });
   } catch (e) {
-    stub('云端初始化失败，当前仅保存在本机');
+    stub('云端初始化失败，当前只保存在本机');
     return;
   }
 
   var ctx = {
     user: null,
-    status: { state: 'local', message: '未登录，数据只保存在这台设备上' },
+    status: hasFixedAccount
+      ? { state: 'syncing', message: '正在连接云端…' }
+      : { state: 'local', message: '未登录，数据只保存在这台设备上' },
     lastSyncedAt: '',      // 最后一次写入云端的时间（后端返回，UTC ISO）
     lastCloudUpdate: '',   // 最近一次读到的云端更新时间
     firstPullDone: false,
+    pulling: false,
     getState: null,
     setState: null,
     onStatus: null,
@@ -62,6 +67,11 @@
     running: false,
     queued: false,
     pollTimer: null,
+    signingIn: false,
+    autoFail: 0,
+    autoTimer: null,
+    pullTimer: null,
+    unloadBound: false,
     hooks: null
   };
 
@@ -74,16 +84,23 @@
     }
   }
 
+  function isFixedUser(user) {
+    if (!hasFixedAccount) return true;
+    return String((user && user.email) || '').toLowerCase() === String(cfg.account).trim().toLowerCase();
+  }
+
   /** 把 Supabase 的错误翻译成大白话 */
   function friendlyError(error, fallback) {
     var msg = error && (error.message || error.msg) ? String(error.message || error.msg) : (fallback || '同步失败，请稍后再试');
-    if (/invalid login credentials|invalid.*password|email not confirmed/i.test(msg)) msg = '邮箱或密码不对，或者邮箱还没确认';
+    if (/invalid login credentials|invalid.*password|email not confirmed/i.test(msg)) {
+      msg = hasFixedAccount ? '云端账号登录不上，账本已保存在本机' : '邮箱或密码不对，或者邮箱还没确认';
+    }
     else if (/user already registered|already exists|duplicate key/i.test(msg)) msg = '这个邮箱已经注册过了，请直接登录';
-    else if (/password.*(short|weak)/i.test(msg)) msg = '密码太短了，请至少输入 6 位';
+    else if (/password.*(short|weak)/i.test(msg)) msg = '密码太短了';
     else if (/rate limit|email rate/i.test(msg)) msg = '操作太频繁了，请过一会儿再试';
-    else if (/failed to fetch|network|fetch failed|timeout|load failed/i.test(msg)) msg = '连不上网络，数据仍安全保存在本机';
-    else if (/请先登录/i.test(msg)) msg = '登录已过期，请重新登录';
-    else if (/JWT|token|401/i.test(msg)) msg = '登录已过期，请重新登录';
+    else if (/failed to fetch|network|fetch failed|timeout|load failed|networkerror/i.test(msg)) msg = '暂时连不上云端，账本已保存在本机';
+    else if (/请先登录/i.test(msg)) msg = '登录已过期，正在自动重新登录';
+    else if (/JWT|token|401/i.test(msg)) msg = '登录已过期，正在自动重新登录';
     return msg;
   }
 
@@ -129,7 +146,7 @@
     var cloudName = out.shopName && out.shopName !== DEFAULT_NAME ? out.shopName : '';
     if (localName || cloudName) {
       var localTs = Date.parse(local.updatedAt || '') || 0;
-      var cloudTs = Date.parse(cloud.updatedAt || '') || 0;
+      var cloudTs = Date.parse(out.updatedAt || '') || 0;
       if (localName && (!cloudName || localTs >= cloudTs)) out.shopName = localName;
       else out.shopName = cloudName;
     }
@@ -168,7 +185,7 @@
       if (res.error) throw new Error(friendlyError(res.error));
       ctx.lastSyncedAt = (res.data && res.data.syncedAt) || '';
       ctx.dirty = false;
-      setStatus('synced', '已同步到云端 · ' + shortTime(ctx.lastSyncedAt));
+      setStatus('synced', '已连接云端 · 账本会自动保存（' + shortTime(ctx.lastSyncedAt) + ' 已同步）');
     }).catch(function (err) {
       ctx.dirty = true;
       setStatus('error', friendlyError(err, '同步失败，稍后会自动重试'));
@@ -226,14 +243,26 @@
   }
 
   function onSignedIn(session) {
-    ctx.user = session && session.user ? session.user : null;
-    if (!ctx.user) return;
-    setStatus('syncing', '正在读取云端账本…');
+    var u = session && session.user ? session.user : null;
+    if (!u) return;
+    var sameUser = ctx.user && ctx.user.id === u.id;
+    ctx.user = u;
+    if (sameUser && (ctx.firstPullDone || ctx.pulling)) return; // 已拉取或正在拉取，不重复覆盖本机
+    ctx.pulling = true;
+    clearTimeout(ctx.pullTimer);
+    setStatus('syncing', ctx.firstPullDone ? '正在读取云端账本…' : '正在打开云端账本…');
     pull().then(function (raw) {
+      ctx.pulling = false;
+      ctx.autoFail = 0;
       adoptCloud(raw, !ctx.firstPullDone);
-      if (!ctx.lastSyncedAt) setStatus('synced', '云端账本已读取');
+      if (!ctx.lastSyncedAt) setStatus('synced', '已连接云端 · 账本会自动保存');
     }).catch(function (err) {
-      setStatus('error', friendlyError(err, '读取云端账本失败'));
+      ctx.pulling = false;
+      setStatus('error', friendlyError(err, '读取云端账本失败，稍后自动重试'));
+      clearTimeout(ctx.pullTimer);
+      ctx.pullTimer = setTimeout(function () {
+        if (ctx.user && !ctx.pulling) onSignedIn({ user: ctx.user });
+      }, 8000);
     });
     if (!ctx.pollTimer) {
       ctx.pollTimer = setInterval(function () {
@@ -252,16 +281,73 @@
 
   function onSignedOut() {
     ctx.user = null;
+    ctx.pulling = false;
     ctx.firstPullDone = false;
     ctx.lastSyncedAt = '';
     ctx.lastCloudUpdate = '';
     ctx.dirty = false;
     clearTimeout(ctx.timer);
-    setStatus('local', '已退出登录，数据只保存在这台设备上');
+    clearTimeout(ctx.pullTimer);
+    setStatus('local', '未连接云端，账本已保存在本机');
+  }
+
+  function scheduleAutoSignIn() {
+    if (!hasFixedAccount || ctx.user) return;
+    clearTimeout(ctx.autoTimer);
+    var delay = Math.min(30000, 3000 * Math.pow(2, Math.max(0, ctx.autoFail - 1)));
+    ctx.autoTimer = setTimeout(function () {
+      if (!ctx.user && !ctx.signingIn) autoSignIn();
+    }, delay);
+  }
+
+  /** 用配置里的家庭固定账号静默登录；成功后会触发 onSignedIn 拉取账本 */
+  function autoSignIn() {
+    if (!hasFixedAccount) return Promise.resolve(false);
+    if (ctx.signingIn) return Promise.resolve(false);
+    ctx.signingIn = true;
+    clearTimeout(ctx.autoTimer);
+    if (!ctx.user) setStatus('syncing', '正在连接云端…');
+    return client.auth.signInWithPassword({ email: cfg.account, password: cfg.password })
+      .then(function (res) {
+        ctx.signingIn = false;
+        if (res && res.error) throw res.error;
+        ctx.autoFail = 0;
+        // 正常情况下会收到 SIGNED_IN 事件；这里兜底，确保一定会拉取
+        if (res && res.data && res.data.session) onSignedIn(res.data.session);
+        return true;
+      })
+      .catch(function () {
+        ctx.signingIn = false;
+        ctx.autoFail += 1;
+        if (!ctx.user) setStatus('error', '暂时连不上云端，账本已保存在本机，联网后会自动重试');
+        scheduleAutoSignIn();
+        return false;
+      });
+  }
+
+  function handleAuthEvent(event, session) {
+    if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
+      var u = session && session.user ? session.user : null;
+      if (!u) {
+        if (event === 'INITIAL_SESSION' && hasFixedAccount && !ctx.user) autoSignIn();
+        return;
+      }
+      if (!isFixedUser(u)) {
+        // 浏览器里残留了别的账号的登录状态：退出后自动改用家庭固定账号
+        client.auth.signOut().then(function () { autoSignIn(); }, function () { autoSignIn(); });
+        return;
+      }
+      onSignedIn(session);
+    } else if (event === 'SIGNED_OUT') {
+      onSignedOut();
+      if (hasFixedAccount) autoSignIn(); // 会话失效 / 被退出后立刻静默重登
+    }
   }
 
   var api = {
     isConfigured: function () { return true; },
+    hasFixedAccount: function () { return hasFixedAccount; },
+    getAccountEmail: function () { return hasFixedAccount ? String(cfg.account) : ''; },
 
     init: function (opts) {
       opts = opts || {};
@@ -271,14 +357,8 @@
       ctx.hooks = opts;
       client.auth.onAuthStateChange(function (event, session) {
         if (event === 'TOKEN_REFRESHED') return; // 只是续期，不是新登录，不重新拉取覆盖本机
-        if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
-          var uid = session && session.user ? session.user.id : null;
-          // 同一账号重复触发时，拉取已完成就不再覆盖本机改动
-          if (ctx.user && uid && ctx.user.id === uid && ctx.firstPullDone) return;
-          onSignedIn(session);
-        } else if (event === 'SIGNED_OUT') {
-          onSignedOut();
-        }
+        // 回调里不直接调用其它 Supabase 方法，避免 auth 客户端锁死
+        setTimeout(function () { handleAuthEvent(event, session); }, 0);
       });
       // 手机切到后台 / 关闭页面前，把还没上传的改动立刻发出去
       if (!ctx.unloadBound) {
@@ -287,10 +367,17 @@
           global.addEventListener('pagehide', function () {
             if (ctx.user && ctx.dirty) flush();
           });
+          global.addEventListener('online', function () {
+            if (hasFixedAccount && !ctx.user && !ctx.signingIn) autoSignIn();
+          });
         }
         if (typeof document !== 'undefined' && document.addEventListener) {
           document.addEventListener('visibilitychange', function () {
-            if (document.visibilityState === 'hidden' && ctx.user && ctx.dirty) flush();
+            if (document.visibilityState === 'hidden') {
+              if (ctx.user && ctx.dirty) flush();
+            } else if (hasFixedAccount && !ctx.user && !ctx.signingIn) {
+              autoSignIn();
+            }
           });
         }
       }
@@ -307,7 +394,7 @@
       if (s.state === 'pending') return s.message;
       if (s.state === 'error') return s.message;
       if (s.state === 'offline') return s.message;
-      return '未登录，数据只保存在这台设备上';
+      return '未连接云端，账本已保存在本机';
     },
 
     statusClass: function () {
@@ -316,38 +403,17 @@
 
     markDirty: markDirty,
 
+    /** 手动“重新连接”：清掉失败计数，立刻用固定账号登录一次 */
+    autoSignIn: function () {
+      ctx.autoFail = 0;
+      clearTimeout(ctx.autoTimer);
+      return autoSignIn();
+    },
+
     syncNow: function () {
-      if (!ctx.user) return Promise.reject(new Error('请先登录'));
+      if (!ctx.user) return Promise.reject(new Error('还没连上云端'));
       ctx.dirty = true;
       return flush();
-    },
-
-    signIn: function (email, password) {
-      return client.auth.signInWithPassword({ email: email, password: password })
-        .then(function (res) {
-          if (res.error) throw new Error(friendlyError(res.error));
-          return { ok: true };
-        });
-    },
-
-    signUp: function (email, password) {
-      return client.auth.signUp({
-        email: email,
-        password: password,
-        options: { emailRedirectTo: global.location && location.origin && location.protocol !== 'file:' ? location.href.split('#')[0] : undefined }
-      }).then(function (res) {
-        if (res.error) throw new Error(friendlyError(res.error));
-        return { ok: true, needsConfirmation: !(res.data && res.data.session) };
-      });
-    },
-
-    signOut: function () {
-      clearTimeout(ctx.timer);
-      return client.auth.signOut().then(function (res) {
-        if (res && res.error) throw new Error(friendlyError(res.error));
-        onSignedOut();
-        return { ok: true };
-      });
     }
   };
 

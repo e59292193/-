@@ -1,5 +1,5 @@
 /* 运行：node tests/cloud.test.js —— 校验云端同步的关键行为（用假的 Supabase 客户端，不联网）
- * 重点回归：改完店名马上退出，下次打开不能被云端旧店名覆盖回去。 */
+ * 覆盖：打开自动用固定账号登录、登录状态复用、改完店名马上退出不被云端旧名覆盖、退出前补发等。 */
 'use strict';
 
 const assert = require('assert');
@@ -17,16 +17,34 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function makeEnv(cloudRaw) {
   let serverTime = Date.parse('2026-12-22T01:00:00.000Z');
   const pushed = [];
+  const signInCalls = [];
   const authCbs = [];
   const winHandlers = {};
   const docHandlers = {};
 
+  function emit(event, session) {
+    authCbs.forEach((cb) => { try { cb(event, session); } catch (e) { /* ignore */ } });
+  }
+  function fixedSession(email) {
+    return { user: { id: 'u-fixed', email }, access_token: 'fake', refresh_token: 'fake' };
+  }
+
   const client = {
     auth: {
       onAuthStateChange: (cb) => { authCbs.push(cb); },
-      signInWithPassword: async () => ({ data: {}, error: null }),
-      signUp: async () => ({ data: {}, error: null }),
-      signOut: async () => ({ error: null })
+      signInWithPassword: async (cred) => {
+        signInCalls.push(cred);
+        if (cred.email === sandbox.SMCloudConfig.account && cred.password === sandbox.SMCloudConfig.password) {
+          const s = fixedSession(cred.email);
+          emit('SIGNED_IN', s);
+          return { data: { session: s, user: s.user }, error: null };
+        }
+        return { data: { session: null, user: null }, error: { message: 'Invalid login credentials' } };
+      },
+      signOut: async () => {
+        emit('SIGNED_OUT', null);
+        return { error: null };
+      }
     },
     rpc: async (name, payload) => {
       if (name === 'get_ledger') return { data: JSON.parse(JSON.stringify(cloudRaw)), error: null };
@@ -64,8 +82,9 @@ function makeEnv(cloudRaw) {
   vm.runInContext(cloudCode, sandbox);
 
   return {
-    sandbox, client, pushed, authCbs, winHandlers, docHandlers, cloudRaw,
-    fireAuth: (event, session) => authCbs.forEach((cb) => cb(event, session)),
+    sandbox, client, pushed, signInCalls, authCbs, winHandlers, docHandlers, cloudRaw,
+    fireAuth: (event, session) => emit(event, session),
+    fixedSession: () => fixedSession(sandbox.SMCloudConfig.account),
     setServerTime: (t) => { serverTime = t; }
   };
 }
@@ -89,32 +108,27 @@ function cloudRawWith(name, updatedAt, deliveries) {
   };
 }
 
+function localState(env, shopName, updatedAt) {
+  const s = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
+  s.onboarded = true;
+  s.shopName = shopName;
+  s.updatedAt = updatedAt;
+  return s;
+}
+
 (async function run() {
-  const session = { user: { id: 'u1', email: 'a@b.c' } };
+  console.log('云端同步 · 固定家庭账号自动登录与店名合并');
 
-  console.log('云端同步 · 店名冲突合并');
-
-  await test('本机刚改的店名更新：不被云端旧店名覆盖，并重新上传', async () => {
+  await test('本机已有登录状态：直接复用（不重复登录），本机刚改的店名不被云端旧名覆盖并重新上传', async () => {
     const env = makeEnv(cloudRawWith('老名字超市', '2026-12-21T10:00:00.000Z'));
-    const start = Date.parse('2026-12-21T10:00:00.000Z');
-    env.setServerTime(start);
-
-    const local = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
-    local.onboarded = true;
-    local.shopName = '新名字超市';
-    local.updatedAt = '2026-12-22T09:00:00.000Z'; // 本机刚改完
-
-    let state = local;
-    env.sandbox.SMCloud.init({
-      getState: () => state,
-      setState: (next) => { state = next; },
-      onStatus: () => {}
-    });
-    // 本机时钟与服务器时间不同步也不影响：只比较“本机改动时间 vs 云端更新时间”
     env.setServerTime(Date.parse('2026-12-22T01:00:00.000Z'));
-    env.fireAuth('INITIAL_SESSION', session);
+
+    let state = localState(env, '新名字超市', '2026-12-22T09:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
     await sleep(500);
 
+    assert.strictEqual(env.signInCalls.length, 0, '已有登录状态不应再调用登录接口');
     assert.strictEqual(state.shopName, '新名字超市', '合并后店名应保留本机新改的');
     assert.ok(env.pushed.length >= 1, '应把合并结果上传云端');
     assert.strictEqual(env.pushed[env.pushed.length - 1].p_shop.name, '新名字超市');
@@ -124,18 +138,9 @@ function cloudRawWith(name, updatedAt, deliveries) {
     const env = makeEnv(cloudRawWith('云端新名', '2026-12-22T08:00:00.000Z'));
     env.setServerTime(Date.parse('2026-12-22T08:30:00.000Z'));
 
-    const local = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
-    local.onboarded = true;
-    local.shopName = '本机旧名';
-    local.updatedAt = '2026-12-21T09:00:00.000Z';
-
-    let state = local;
-    env.sandbox.SMCloud.init({
-      getState: () => state,
-      setState: (next) => { state = next; },
-      onStatus: () => {}
-    });
-    env.fireAuth('INITIAL_SESSION', session);
+    let state = localState(env, '本机旧名', '2026-12-21T09:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
     await sleep(500);
 
     assert.strictEqual(state.shopName, '云端新名');
@@ -143,25 +148,61 @@ function cloudRawWith(name, updatedAt, deliveries) {
 
   await test('本机是非默认名、云端还是默认名：保留本机名字', async () => {
     const env = makeEnv(cloudRawWith('我家超市', '2026-12-22T08:00:00.000Z'));
-    const local = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
-    local.onboarded = true;
-    local.shopName = '幸福超市';
-    local.updatedAt = '2026-12-21T09:00:00.000Z';
-
-    let state = local;
+    let state = localState(env, '幸福超市', '2026-12-21T09:00:00.000Z');
     env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
-    env.fireAuth('INITIAL_SESSION', session);
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
     await sleep(400);
     assert.strictEqual(state.shopName, '幸福超市');
   });
 
+  await test('首次打开（本机没有登录状态）：自动用配置的固定账号登录，并自动拉取云端账本', async () => {
+    const env = makeEnv(cloudRawWith('妈妈超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '我家超市', '2026-12-01T00:00:00.000Z');
+
+    assert.strictEqual(env.sandbox.SMCloud.getUser(), null, '初始化前未登录');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', null);
+    await sleep(700);
+
+    assert.strictEqual(env.signInCalls.length, 1, '应自动登录一次');
+    assert.strictEqual(env.signInCalls[0].email, env.sandbox.SMCloudConfig.account, '账号来自配置，自动填好');
+    assert.strictEqual(env.signInCalls[0].password, env.sandbox.SMCloudConfig.password);
+    assert.ok(env.sandbox.SMCloud.getUser(), '登录成功');
+    assert.strictEqual(state.shopName, '妈妈超市', '云端账本已拉到本机');
+    assert.ok(env.pushed.length >= 1, '合并后会回传云端');
+    assert.ok(/自动保存|已同步|已连接/.test(env.sandbox.SMCloud.statusText()), '状态文字：' + env.sandbox.SMCloud.statusText());
+  });
+
+  await test('登录失效（SIGNED_OUT）后会自动重新登录，不打扰用户', async () => {
+    const env = makeEnv(cloudRawWith('妈妈超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '我家超市', '2026-12-01T00:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(500);
+    const before = env.signInCalls.length;
+
+    env.fireAuth('SIGNED_OUT', null); // 模拟令牌被后台撤销 / 会话失效
+    await sleep(300);
+    assert.ok(env.signInCalls.length > before, '失效后应自动用固定账号重新登录');
+    assert.ok(env.sandbox.SMCloud.getUser(), '重新登录成功');
+  });
+
+  await test('浏览器里残留了别的账号登录状态：自动切回家庭固定账号', async () => {
+    const env = makeEnv(cloudRawWith('妈妈超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '我家超市', '2026-12-01T00:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', { user: { id: 'u-other', email: 'someone@else.com' } });
+    await sleep(700);
+    assert.strictEqual(env.sandbox.SMCloud.getUser().email, env.sandbox.SMCloudConfig.account, '最终登录的是固定账号');
+    assert.strictEqual(state.shopName, '妈妈超市');
+  });
+
   await test('页面隐藏/退出前，未上传的改动会立即同步', async () => {
     const env = makeEnv(cloudRawWith('我家超市', '2026-12-21T10:00:00.000Z'));
-    let state = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
-    state.onboarded = true;
+    let state = localState(env, '我家超市', '2026-12-01T00:00:00.000Z');
     env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
-    env.fireAuth('INITIAL_SESSION', session);
-    await sleep(500);
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(600);
     const before = env.pushed.length;
 
     state.shopName = '刚改的名字';
@@ -176,15 +217,14 @@ function cloudRawWith(name, updatedAt, deliveries) {
 
   await test('令牌续期（TOKEN_REFRESHED）不会用云端覆盖本机未上传的改动', async () => {
     const env = makeEnv(cloudRawWith('我家超市', '2026-12-21T10:00:00.000Z'));
-    let state = env.sandbox.SMStore.emptyState('2026-12-01T00:00:00.000Z');
-    state.onboarded = true;
+    let state = localState(env, '我家超市', '2026-12-01T00:00:00.000Z');
     env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
-    env.fireAuth('INITIAL_SESSION', session);
-    await sleep(400);
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(500);
 
     state.shopName = '本机新改';
     state.updatedAt = new Date(Date.parse('2026-12-21T12:00:00.000Z')).toISOString();
-    env.fireAuth('TOKEN_REFRESHED', session);
+    env.fireAuth('TOKEN_REFRESHED', env.fixedSession());
     await sleep(100);
     assert.strictEqual(state.shopName, '本机新改');
   });
