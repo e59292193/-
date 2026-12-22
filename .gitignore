@@ -7,3 +7,6 @@ node_modules/
 key.txt
 .env
 .env.*
+
+# 预览/会话产生的临时文件
+*.miora
