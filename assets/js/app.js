@@ -383,6 +383,7 @@
     var root = $('#sheetRoot');
     root.hidden = true;
     root.innerHTML = '';
+    stopVoiceListening();
     document.body.classList.remove('sheet-open');
     if (!silent && sheetLastFocus && document.contains(sheetLastFocus)) {
       try { sheetLastFocus.focus({ preventScroll: true }); } catch (e) {}
@@ -773,6 +774,7 @@
         '<button type="button" class="hero-btn" data-action="add-income">' + icon('wallet') + (info.hasManual ? '改今日收入' : '记今日收入') + '</button>' +
         '<button type="button" class="hero-btn hero-btn-ghost" data-action="add-delivery">' + icon('plus') + '记一笔送货</button>' +
       '</div>' +
+      '<button type="button" class="hero-voice" data-action="add-voice">' + icon('mic') + '<span><b>一句话记账</b>：说一句或打一句，自动帮你分好类</span>' + icon('chev-right') + '</button>' +
     '</section>';
 
     // ---- 四个关键数字 ----
@@ -2478,14 +2480,14 @@
 
     var scanMode = getScanMode();
     var scanModeCard = '<section class="card">' +
-      '<div class="card-head"><div><h3 class="card-title">货单照片识别</h3><p class="card-desc">拍供应商货单时用哪种方式认字，随时可切换</p></div></div>' +
+      '<div class="card-head"><div><h3 class="card-title">AI 识别方式（货单照片 / 一句话记账）</h3><p class="card-desc">拍货单、说一句记账时用哪种方式认，随时可切换</p></div></div>' +
       '<div class="choice-row" id="scanModeChoice" role="group" aria-label="货单识别方式">' +
         '<button type="button" class="choice' + (scanMode !== 'local' ? ' on' : '') + '" data-action="scan-mode" data-mode="cloud">AI 高精度（推荐）</button>' +
         '<button type="button" class="choice' + (scanMode === 'local' ? ' on' : '') + '" data-action="scan-mode" data-mode="local">仅本机识别</button>' +
       '</div>' +
       '<p class="field-hint" style="margin-top:10px">' + (scanMode === 'local'
-        ? '仅本机识别：照片不上传，用手机/电脑自己认字（第一次要下载约 12MB 识字模型）；手写、反光或字小的货单容易认不全。'
-        : 'AI 高精度：把货单照片发给 DeepSeek 识别，供应商、每种货的数量/单价、金额认得更准，一般几秒出结果，一次约几厘钱；识别不了时会自动改用本机识别。') +
+        ? '仅本机识别：货单照片和记账的话都不上传，用手机/电脑自己认（第一次拍货单要下载约 12MB 识字模型）；手写、反光或字小的货单容易认不全。'
+        : 'AI 高精度：货单照片或那句记账的话会发给 DeepSeek 识别，认得更全、更准，一般几秒出结果，一次约几厘钱；连不上或识别不了时会自动改用本机识别，不影响记账。') +
       '</p>' +
     '</section>';
 
@@ -2561,6 +2563,7 @@
       '</button>';
     }
     var body = '<div class="add-menu">' +
+      opt('voice', 'violet', 'mic', '一句话记账（推荐）', '说一句「今天卖了2860，微信1800，现金1060」自动填好') +
       opt('income', 'orange', 'wallet', existing ? '改今天的收入' : '记今天收入', '门店卖了多少钱，半分钟记好') +
       opt('delivery', 'blue', 'truck', '记一笔送货', '送出去的货，没给钱就选“未结清”') +
       (debt.total > 0 ? opt('collect', 'green', 'coins', '收一笔欠款', debt.customers + ' 位客户还欠 ' + S.fmtMoney(debt.total)) : '') +
@@ -2575,7 +2578,8 @@
           btn.addEventListener('click', function () {
             var type = btn.getAttribute('data-add');
             closeSheet(true);
-            if (type === 'income') openIncomeSheet(t);
+            if (type === 'voice') openVoiceSheet();
+            else if (type === 'income') openIncomeSheet(t);
             else if (type === 'delivery') openDeliverySheet();
             else if (type === 'purchase') openPurchaseSheet();
             else if (type === 'scan') { pendingScanEditId = ''; openScanPicker(); }
@@ -2588,6 +2592,700 @@
               toast('点开欠款的客户，再点那笔的“已收款”就行');
             }
           });
+        });
+      }
+    });
+  }
+
+  /* ============================================================
+   * 11.5 一句话记账
+   * 说一句 / 打一句 → 自动拆成收入、送货、进货、收欠款 → 核对后可改 → 一键保存
+   * 默认走云端 AI（text-entry 云函数）；没网 / 失败 / 仅本机模式时用本机解析（assets/js/entry.js）
+   * ============================================================ */
+
+  var VOICE_EXAMPLES = [
+    '今天卖了2860，微信1800，支付宝600，现金460',
+    '给老王送了320，还没给钱',
+    '从鲜丰蔬菜进了1800块钱货，还没付',
+    '老王还了320'
+  ];
+  var VOICE_NO_SUPPLIER = '未写供应商';
+  var voiceRecog = null;
+  var voiceListening = false;
+
+  function voiceMicSupported() {
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  function voiceHintText() {
+    return '也可以直接打字；打字时点手机键盘上的小话筒，照样能说';
+  }
+
+  /** 停止语音识别并恢复按钮文字（弹层关闭 / 识别结束时调用） */
+  function stopVoiceListening() {
+    if (voiceRecog) {
+      var rec = voiceRecog;
+      voiceRecog = null;
+      try {
+        rec.onresult = null; rec.onerror = null; rec.onend = null;
+        if (rec.abort) rec.abort(); else rec.stop();
+      } catch (e) { /* ignore */ }
+    }
+    voiceListening = false;
+    var btn = document.getElementById('voiceMic');
+    if (btn) {
+      btn.classList.remove('listening');
+      btn.innerHTML = icon('mic') + '<span>点一下说话</span>';
+    }
+    var hint = document.getElementById('voiceHint');
+    if (hint && hint.getAttribute('data-listening') === '1') {
+      hint.removeAttribute('data-listening');
+      hint.textContent = voiceHintText();
+    }
+  }
+
+  /** 账本里出现过的客户名 / 供应商名（帮 AI 和本机解析认名字） */
+  function voiceKnownNames() {
+    var cust = [], sup = [];
+    function push(arr, name) {
+      if (typeof name !== 'string') return;
+      name = name.trim();
+      if (name && arr.indexOf(name) < 0) arr.push(name);
+    }
+    (state.customers || []).forEach(function (c) { push(cust, c && c.name); });
+    (state.deliveries || []).forEach(function (d) { push(cust, d && d.customer); });
+    (state.suppliers || []).forEach(function (s) { push(sup, s && s.name); });
+    (state.purchases || []).forEach(function (p) { push(sup, p && p.supplier); });
+    return { customers: cust.slice(0, 80), suppliers: sup.slice(0, 80) };
+  }
+
+  /** 「老王还了 320」→ 找到要标成已收款的那一笔送货 */
+  function voiceFindSettleTarget(customer, amount) {
+    var list = (state.deliveries || []).filter(function (d) { return !d.settled && d.customer === customer; });
+    list.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return String(a.createdAt).localeCompare(String(b.createdAt));
+    });
+    if (!list.length) return { target: null, hint: '「' + customer + '」没有还没收的欠款，这句先没记' };
+    if (amount > 0) {
+      for (var i = 0; i < list.length; i++) {
+        if (Math.abs(list[i].amount - amount) < 0.005) return { target: list[i], hint: '' };
+      }
+      var amts = list.slice(0, 3).map(function (d) { return S.fmtMoney(d.amount) + '（' + S.dateCN(d.date) + '）'; }).join('、');
+      return { target: null, hint: '「' + customer + '」没有 ' + S.fmtMoney(amount) + ' 的未收款；还没收的是：' + amts + '。这句先没记，可以到「欠款」页手动收。' };
+    }
+    return { target: list[0], hint: '' };
+  }
+
+  function voiceReadAmount(el) {
+    if (!el) return NaN;
+    var raw = el.value.trim();
+    if (raw === '') return 0;
+    return S.parseAmount(raw);
+  }
+
+  /** 收入卡片：实时算合计、提示未拆分 / 总数对不上 / 这天已有收入 */
+  function voiceRefreshIncomeCard(card) {
+    var vals = [];
+    var bad = false;
+    ['cash', 'wechat', 'alipay', 'other'].forEach(function (k) {
+      var v = voiceReadAmount(card.querySelector('[data-k="' + k + '"]'));
+      if (isNaN(v)) bad = true;
+      vals.push(v);
+    });
+    var sum = bad ? 0 : S.round2(vals[0] + vals[1] + vals[2] + vals[3]);
+    var sumEl = card.querySelector('[data-vsum] b');
+    if (sumEl) sumEl.textContent = bad ? '请只填数字' : S.fmtMoney(sum);
+    var noteEl = card.querySelector('[data-vnote]');
+    if (!noteEl) return;
+    var dvEl = card.querySelector('[data-k="date"]');
+    var dv = dvEl ? dvEl.value : '';
+    var lines = [];
+    if (!S.isValidYMD(dv)) {
+      lines.push({ text: '请先选好日期', warn: true });
+    } else {
+      var stated = Number(card.getAttribute('data-stated')) || 0;
+      var wasUnsplit = card.getAttribute('data-unsplit') === '1';
+      if (!bad && wasUnsplit && vals[0] > 0 && vals[1] === 0 && vals[2] === 0 && vals[3] === 0) {
+        lines.push({ text: '没说是哪种收款，先都记在「现金」里；不对可以直接改', warn: false });
+      }
+      if (!bad && stated > 0 && Math.abs(sum - stated) > 0.005) {
+        lines.push({ text: '你说的总数 ' + S.fmtMoney(stated) + ' 和分项合计 ' + S.fmtMoney(sum) + ' 对不上，请核对一下', warn: true });
+      }
+      var prev = S.getDaily(state, dv);
+      if (prev) {
+        lines.push({ text: S.dateCN(dv) + ' 已经记过收入（合计 ' + S.fmtMoney(S.manualTotal(prev)) + '），保存后会换成上面这个数', warn: true });
+      }
+    }
+    noteEl.innerHTML = lines.map(function (l) {
+      return '<span class="vnote-item' + (l.warn ? ' warn' : '') + '">' + esc(l.text) + '</span>';
+    }).join('');
+  }
+
+  function voiceRefreshSupplierHint(card) {
+    var el = card.querySelector('[data-k="supplier"]');
+    var tip = card.querySelector('[data-vsuphint]');
+    if (!el || !tip) return;
+    var has = el.value.trim() !== '';
+    tip.hidden = has;
+    tip.textContent = has ? '' : '没写供应商的话，保存时会记成「' + VOICE_NO_SUPPLIER + '」，也可以现在补上';
+  }
+
+  function voicePayField(label, key, value) {
+    return '<label class="vpay"><span>' + label + '</span>' +
+      '<div class="amount-box amount-box-sm"><span class="cur">¥</span>' +
+      '<input type="text" inputmode="decimal" autocomplete="off" data-k="' + key + '" placeholder="0" value="' + esc(value ? S.fmtInput(value) : '') + '" aria-label="' + label + '"></div></label>';
+  }
+
+  function voiceCardHTML(it, idx, t) {
+    var delBtn = '<button type="button" class="vcard-del" data-vdel="' + idx + '" aria-label="删掉这一笔">' + icon('trash') + '删掉</button>';
+    if (it.type === 'income') {
+      var sum = S.round2((it.cash || 0) + (it.wechat || 0) + (it.alipay || 0) + (it.other || 0));
+      return '<div class="vcard vcard-income" data-vcard="' + idx + '" data-type="income" data-stated="' + (it.statedTotal || 0) + '" data-unsplit="' + (it.unsplit ? '1' : '0') + '">' +
+        '<div class="vcard-head"><span class="vcard-title"><span class="vcard-ico orange">' + icon('wallet') + '</span><b>每日收入</b></span>' + delBtn + '</div>' +
+        '<label class="vfield"><span>日期</span><input type="date" class="input input-date" data-k="date" max="' + t + '" value="' + it.date + '"></label>' +
+        '<div class="vpay-grid">' +
+          voicePayField('现金', 'cash', it.cash) +
+          voicePayField('微信', 'wechat', it.wechat) +
+          voicePayField('支付宝', 'alipay', it.alipay) +
+          voicePayField('其他收入', 'other', it.other) +
+        '</div>' +
+        '<div class="vcard-foot"><span class="vsum" data-vsum>合计 <b>' + S.fmtMoney(sum) + '</b></span></div>' +
+        '<div class="vnote" data-vnote></div>' +
+        (it.note ? '<label class="vfield" style="margin-top:10px"><span>备注</span><input type="text" class="input" data-k="note" maxlength="60" value="' + esc(it.note) + '"></label>' : '') +
+      '</div>';
+    }
+    if (it.type === 'delivery') {
+      return '<div class="vcard vcard-delivery" data-vcard="' + idx + '" data-type="delivery">' +
+        '<div class="vcard-head"><span class="vcard-title"><span class="vcard-ico blue">' + icon('truck') + '</span><b>送货</b></span>' + delBtn + '</div>' +
+        '<div class="vcard-row">' +
+          '<label class="vfield grow"><span>送给谁</span><input type="text" class="input" data-k="customer" maxlength="20" autocomplete="off" placeholder="客户名字" value="' + esc(it.customer) + '"></label>' +
+          '<label class="vfield"><span>金额</span><div class="amount-box amount-box-sm"><span class="cur">¥</span><input type="text" inputmode="decimal" autocomplete="off" data-k="amount" placeholder="0" value="' + esc(S.fmtInput(it.amount)) + '" aria-label="送货金额"></div></label>' +
+        '</div>' +
+        '<div class="vcard-row">' +
+          '<label class="vfield"><span>送货日期</span><input type="date" class="input input-date" data-k="date" max="' + t + '" value="' + it.date + '"></label>' +
+          '<div class="vfield grow"><span>收钱了吗</span><div class="choice-row">' +
+            '<button type="button" class="choice' + (it.settled ? ' on' : '') + '" data-value="settled" data-settled="1">' + icon('check') + '已结清</button>' +
+            '<button type="button" class="choice' + (it.settled ? '' : ' on') + '" data-value="unsettled" data-settled="0">未结清</button>' +
+          '</div></div>' +
+        '</div>' +
+        '<div class="vcard-row vsettle-row" data-settlerow' + (it.settled ? '' : ' hidden') + '>' +
+          '<label class="vfield"><span>结清日期</span><input type="date" class="input input-date" data-k="settleDate" max="' + t + '" value="' + (it.settleDate || it.date) + '"></label>' +
+          '<p class="vfield-hint grow">已收款会自动算进结清那天的外送收款</p>' +
+        '</div>' +
+        (it.note ? '<label class="vfield" style="margin-top:10px"><span>备注</span><input type="text" class="input" data-k="note" maxlength="60" value="' + esc(it.note) + '"></label>' : '') +
+      '</div>';
+    }
+    if (it.type === 'purchase') {
+      return '<div class="vcard vcard-purchase" data-vcard="' + idx + '" data-type="purchase">' +
+        '<div class="vcard-head"><span class="vcard-title"><span class="vcard-ico gold">' + icon('box') + '</span><b>进货</b></span>' + delBtn + '</div>' +
+        '<div class="vcard-row">' +
+          '<label class="vfield grow"><span>供应商</span><input type="text" class="input" data-k="supplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(it.supplier) + '"></label>' +
+          '<label class="vfield"><span>金额</span><div class="amount-box amount-box-sm"><span class="cur">¥</span><input type="text" inputmode="decimal" autocomplete="off" data-k="amount" placeholder="0" value="' + esc(S.fmtInput(it.amount)) + '" aria-label="进货金额"></div></label>' +
+        '</div>' +
+        '<p class="vfield-hint vsup-hint" data-vsuphint hidden></p>' +
+        '<div class="vcard-row">' +
+          '<label class="vfield"><span>进货日期</span><input type="date" class="input input-date" data-k="date" max="' + t + '" value="' + it.date + '"></label>' +
+          '<div class="vfield grow"><span>付钱了吗</span><div class="choice-row">' +
+            '<button type="button" class="choice' + (it.paid ? ' on' : '') + '" data-value="settled" data-paid="1">' + icon('check') + '已付款</button>' +
+            '<button type="button" class="choice' + (it.paid ? '' : ' on') + '" data-value="unsettled" data-paid="0">未付款</button>' +
+          '</div></div>' +
+        '</div>' +
+      '</div>';
+    }
+    if (it.type === 'settle') {
+      return '<div class="vcard vcard-settle" data-vcard="' + idx + '" data-type="settle">' +
+        '<div class="vcard-head"><span class="vcard-title"><span class="vcard-ico green">' + icon('coins') + '</span><b>收欠款</b></span>' + delBtn + '</div>' +
+        '<p class="vsettle-text">把 <b>' + esc(it.customer) + '</b> ' + S.dateCN(it.targetDate) + ' 那笔 <b>' + S.fmtMoney(it.targetAmount) + '</b> 标成「已收款」</p>' +
+        '<label class="vfield"><span>结清日期（这笔钱算进这天）</span><input type="date" class="input input-date" data-k="date" max="' + t + '" value="' + it.date + '"></label>' +
+      '</div>';
+    }
+    return '';
+  }
+
+  function openVoiceSheet() {
+    var t = getToday();
+    var voiceVer = (openVoiceSheet._ver || 0) + 1;
+    openVoiceSheet._ver = voiceVer;
+    var supported = voiceMicSupported();
+    var examplesHtml = VOICE_EXAMPLES.map(function (ex) {
+      return '<button type="button" class="chip-btn voice-ex" data-example="' + esc(ex) + '">' + esc(ex) + '</button>';
+    }).join('');
+    var body = '<div class="voice-sheet">' +
+      '<div class="voice-input-card">' +
+        '<textarea id="voiceText" class="voice-textarea" rows="3" maxlength="300" placeholder="比如：今天卖了2860，微信1800，支付宝600，现金460；给老王送了320还没给钱" data-autofocus></textarea>' +
+        '<div class="voice-input-bar">' +
+          (supported ? '<button type="button" class="voice-mic" id="voiceMic">' + icon('mic') + '<span>点一下说话</span></button>' : '') +
+          '<span class="voice-input-hint" id="voiceHint">' + (supported ? voiceHintText() : '点上面的框，用手机键盘上的小话筒说话，或者直接打字') + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="voice-examples" id="voiceExamples">' +
+        '<span class="voice-examples-title">不知道怎么说？点一句试试</span>' +
+        '<div class="chips voice-chips">' + examplesHtml + '</div>' +
+      '</div>' +
+      '<div class="voice-status" id="voiceStatus" hidden></div>' +
+      '<div class="voice-result" id="voiceResult" hidden></div>' +
+    '</div>';
+    var foot = '<div class="form-error" id="voiceError" role="alert" hidden></div>' +
+      '<button type="button" class="btn btn-primary btn-lg" id="voiceSubmit">认一认</button>' +
+      '<button type="button" class="link-danger" id="voiceRedo" hidden>重说一句</button>';
+
+    openSheet({
+      title: '一句话记账',
+      sub: '说一句或打一句，自动帮你拆成收入、送货、进货',
+      body: body, foot: foot,
+      onMount: function (sheet) {
+        var ta = $('#voiceText', sheet);
+        var micBtn = $('#voiceMic', sheet);
+        var hintEl = $('#voiceHint', sheet);
+        var statusEl = $('#voiceStatus', sheet);
+        var resultEl = $('#voiceResult', sheet);
+        var errEl = $('#voiceError', sheet);
+        var submitBtn = $('#voiceSubmit', sheet);
+        var redoBtn = $('#voiceRedo', sheet);
+        var exWrap = $('#voiceExamples', sheet);
+        var parsing = false;
+        var mode = 'parse';
+        var items = [];
+        var notes = [];
+        var source = 'local';
+        var sourceTip = '';
+
+        function alive() {
+          return openVoiceSheet._ver === voiceVer && document.body.contains(sheet) && sheetOpen;
+        }
+        function clearErr() {
+          errEl.hidden = true;
+          errEl.textContent = '';
+          errEl.classList.remove('shake');
+        }
+        function showErr(msg) {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+          errEl.classList.remove('shake');
+          void errEl.offsetWidth;
+          errEl.classList.add('shake');
+        }
+        function toParseMode() {
+          mode = 'parse';
+          resultEl.hidden = true;
+          resultEl.innerHTML = '';
+          redoBtn.hidden = true;
+          submitBtn.textContent = '认一认';
+          exWrap.hidden = false;
+          statusEl.className = 'voice-status';
+          statusEl.hidden = true;
+          statusEl.innerHTML = '';
+        }
+        function onInputChange() {
+          if (parsing) return;
+          clearErr();
+          if (mode === 'result') toParseMode();
+        }
+
+        // ---- 语音输入 ----
+        if (micBtn && supported) {
+          micBtn.addEventListener('click', function () {
+            if (voiceListening) { stopVoiceListening(); return; }
+            var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SR) return;
+            var baseText = ta.value.trim();
+            try {
+              var rec = new SR();
+              rec.lang = 'zh-CN';
+              rec.continuous = false;
+              rec.interimResults = true;
+              rec.maxAlternatives = 1;
+              voiceRecog = rec;
+              voiceListening = true;
+              micBtn.classList.add('listening');
+              micBtn.innerHTML = icon('mic') + '<span>正在听…说完再点一下</span>';
+              hintEl.setAttribute('data-listening', '1');
+              hintEl.textContent = '请对着手机说话，比如：今天卖了2860，微信1800，现金1060';
+              var finalText = '';
+              rec.onresult = function (e) {
+                if (!alive()) { stopVoiceListening(); return; }
+                var interim = '';
+                for (var i = e.resultIndex; i < e.results.length; i++) {
+                  if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+                  else interim += e.results[i][0].transcript;
+                }
+                var spoken = (finalText + interim).trim();
+                if (spoken) {
+                  ta.value = (baseText ? baseText + '，' : '') + spoken;
+                  onInputChange();
+                }
+              };
+              rec.onerror = function (e) {
+                var code = e && e.error ? e.error : '';
+                stopVoiceListening();
+                if (!alive()) return;
+                if (code === 'not-allowed' || code === 'service-not-allowed') {
+                  toast('没拿到麦克风权限：在浏览器里允许使用麦克风，或者直接打字（手机键盘上的小话筒也能说）', { type: 'error', duration: 5200 });
+                } else if (code === 'no-speech') {
+                  toast('没听到声音，再点一下试试；也可以直接打字');
+                } else if (code === 'network') {
+                  toast('这个浏览器的语音识别连不上网，直接打字或用键盘上的小话筒说也一样', { duration: 4500 });
+                } else if (code !== 'aborted') {
+                  toast('语音没听清，再点一下试试；也可以直接打字');
+                }
+              };
+              rec.onend = function () { stopVoiceListening(); };
+              rec.start();
+            } catch (err) {
+              stopVoiceListening();
+              toast('这个浏览器用不了语音输入，直接打字或用键盘上的小话筒说也一样');
+            }
+          });
+        }
+
+        ta.addEventListener('input', onInputChange);
+
+        $$('[data-example]', sheet).forEach(function (b) {
+          b.addEventListener('click', function () {
+            ta.value = b.getAttribute('data-example');
+            toParseMode();
+            clearErr();
+            try { ta.focus(); } catch (e) {}
+          });
+        });
+
+        // ---- 把解析结果整理成可编辑卡片（AI 与本机解析共用）----
+        function numOr0(v) {
+          var n = Number(v);
+          return isFinite(n) && n > 0 ? S.round2(n) : 0;
+        }
+        function prepareEntries(rawList) {
+          var prepared = [], warns = [];
+          (rawList || []).forEach(function (raw) {
+            if (!raw || typeof raw !== 'object') return;
+            var date = (typeof raw.date === 'string' && S.isValidYMD(raw.date) && raw.date <= t) ? raw.date : t;
+            var note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 60) : '';
+            if (raw.type === 'income') {
+              var cash = numOr0(raw.cash), wechat = numOr0(raw.wechat), alipay = numOr0(raw.alipay), other = numOr0(raw.other);
+              var stated = numOr0(raw.statedTotal);
+              var sum = S.round2(cash + wechat + alipay + other);
+              if (stated > 0 && !(sum > 0)) { cash = stated; sum = stated; }
+              if (!(sum > 0)) return;
+              var unsplit = raw.unsplit === true && stated > 0 && Math.abs(sum - stated) < 0.005 && wechat === 0 && alipay === 0 && other === 0 && cash > 0;
+              var mismatch = stated > 0 && Math.abs(sum - stated) > 0.005;
+              prepared.push({ type: 'income', date: date, cash: cash, wechat: wechat, alipay: alipay, other: other, statedTotal: stated, unsplit: unsplit, mismatch: mismatch, note: note });
+            } else if (raw.type === 'delivery') {
+              var dAmount = numOr0(raw.amount);
+              var customer = typeof raw.customer === 'string' ? raw.customer.trim().slice(0, 20) : '';
+              if (!customer || !(dAmount > 0)) return;
+              var settled = raw.settled === true;
+              var settleDate = '';
+              if (settled) settleDate = (typeof raw.settleDate === 'string' && S.isValidYMD(raw.settleDate) && raw.settleDate <= t) ? raw.settleDate : date;
+              prepared.push({ type: 'delivery', date: date, customer: customer, amount: dAmount, settled: settled, settleDate: settleDate, note: note });
+            } else if (raw.type === 'purchase') {
+              var pAmount = numOr0(raw.amount);
+              if (!(pAmount > 0)) return;
+              var paid = raw.paid === true;
+              prepared.push({ type: 'purchase', date: date, supplier: typeof raw.supplier === 'string' ? raw.supplier.trim().slice(0, 20) : '', amount: pAmount, paid: paid });
+            } else if (raw.type === 'settle') {
+              var sAmount = numOr0(raw.amount);
+              var sCustomer = typeof raw.customer === 'string' ? raw.customer.trim() : '';
+              if (!sCustomer) return;
+              var found = voiceFindSettleTarget(sCustomer, sAmount);
+              if (!found.target) { warns.push(found.hint); return; }
+              prepared.push({ type: 'settle', date: date, customer: found.target.customer, targetId: found.target.id, targetAmount: found.target.amount, targetDate: found.target.date });
+            }
+          });
+          return { items: prepared, notes: warns };
+        }
+
+        // ---- 渲染结果卡片 ----
+        function renderResult() {
+          if (!items.length) { toParseMode(); return; }
+          var noteHtml = notes.length
+            ? '<div class="voice-notes">' + notes.map(function (n) { return '<p>' + icon('info') + '<span>' + esc(n) + '</span></p>'; }).join('') + '</div>'
+            : '';
+          var head = '<div class="voice-result-head">' +
+            '<span class="voice-badge' + (source === 'ai' ? ' ai' : '') + '">' + (source === 'ai' ? icon('spark') + 'AI 识别' : icon('edit') + '本机识别') + '</span>' +
+            '<span class="voice-result-tip">' + (sourceTip ? esc(sourceTip) + '；' : '') + '核对一下，不对可以直接改</span>' +
+          '</div>';
+          resultEl.innerHTML = head + noteHtml + items.map(function (it, idx) { return voiceCardHTML(it, idx, t); }).join('');
+          resultEl.hidden = false;
+          exWrap.hidden = true;
+          redoBtn.hidden = false;
+          submitBtn.textContent = '确认保存这 ' + items.length + ' 笔';
+          mode = 'result';
+          $$('.vcard', resultEl).forEach(function (card) {
+            var idx = Number(card.getAttribute('data-vcard'));
+            var it = items[idx];
+            if (!it) return;
+            card._prevDate = it.date || t;
+            if (it.type === 'income') voiceRefreshIncomeCard(card);
+            if (it.type === 'purchase') voiceRefreshSupplierHint(card);
+          });
+          try { resultEl.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+        }
+
+        // ---- 卡片里的交互（事件委托）----
+        function onCardEdit(e) {
+          var tEl = e.target;
+          if (!tEl || !tEl.closest) return;
+          var card = tEl.closest('.vcard');
+          if (!card) return;
+          card.classList.remove('invalid');
+          clearErr();
+          var k = tEl.getAttribute && tEl.getAttribute('data-k');
+          if (k === 'date') {
+            var dEl = card.querySelector('[data-k="date"]');
+            var sd = card.querySelector('[data-k="settleDate"]');
+            if (sd && card._prevDate && (sd.value === card._prevDate || !sd.value)) sd.value = dEl.value;
+            card._prevDate = dEl.value;
+          }
+          if (card.getAttribute('data-type') === 'income') voiceRefreshIncomeCard(card);
+          else if (card.getAttribute('data-type') === 'purchase') voiceRefreshSupplierHint(card);
+        }
+        resultEl.addEventListener('input', onCardEdit);
+        resultEl.addEventListener('change', onCardEdit);
+        resultEl.addEventListener('click', function (e) {
+          var tEl = e.target;
+          if (!tEl || !tEl.closest) return;
+          var del = tEl.closest('[data-vdel]');
+          if (del) {
+            var di = Number(del.getAttribute('data-vdel'));
+            if (isFinite(di)) {
+              items.splice(di, 1);
+              clearErr();
+              renderResult();
+            }
+            return;
+          }
+          var sb = tEl.closest('[data-settled]');
+          if (sb) {
+            var dcard = sb.closest('.vcard');
+            $$('[data-settled]', dcard).forEach(function (b) { b.classList.toggle('on', b === sb); });
+            var row = dcard.querySelector('[data-settlerow]');
+            var on = sb.getAttribute('data-settled') === '1';
+            if (row) row.hidden = !on;
+            if (on) {
+              var sd2 = dcard.querySelector('[data-k="settleDate"]');
+              if (sd2 && !sd2.value) sd2.value = dcard.querySelector('[data-k="date"]').value || t;
+            }
+            dcard.classList.remove('invalid');
+            clearErr();
+            return;
+          }
+          var pb = tEl.closest('[data-paid]');
+          if (pb) {
+            var pcard = pb.closest('.vcard');
+            $$('[data-paid]', pcard).forEach(function (b) { b.classList.toggle('on', b === pb); });
+            pcard.classList.remove('invalid');
+            clearErr();
+          }
+        });
+
+        redoBtn.addEventListener('click', function () {
+          stopVoiceListening();
+          clearErr();
+          toParseMode();
+          try { ta.focus(); } catch (e) {}
+        });
+
+        // ---- 认一认：云端 AI 优先 → 本机解析兜底 ----
+        function runParse() {
+          var text = ta.value.trim();
+          clearErr();
+          if (!text) {
+            showErr('先说一句或打一句要记的账，比如：今天卖了2860，微信1800，现金1060');
+            try { ta.focus(); } catch (e) {}
+            return;
+          }
+          if (text.length > 300) { showErr('这句话太长了，分两句说会认得准一些'); return; }
+          if (parsing) return;
+          parsing = true;
+          submitBtn.disabled = true;
+          statusEl.className = 'voice-status';
+          statusEl.hidden = false;
+          statusEl.innerHTML = '<span class="voice-spin" aria-hidden="true"></span><span>正在认这句话…</span>';
+          submitBtn.textContent = '正在认…';
+          var names = voiceKnownNames();
+          var useCloud = getScanMode() !== 'local' && !openVoiceSheet._cloudOff &&
+            window.SMCloud && SMCloud.isConfigured() && typeof SMCloud.parseEntryText === 'function';
+          var p = useCloud
+            ? SMCloud.parseEntryText(text, { today: t, customers: names.customers, suppliers: names.suppliers }).then(function (res) {
+                if (!res || !Array.isArray(res.entries)) return null;
+                return res.entries;
+              }).catch(function (err) {
+                var code = (err && err.code) || '';
+                if (code === 'http_404' || code === 'not_found' || code === 'upstream_bad_request') openVoiceSheet._cloudOff = true;
+                return null;
+              })
+            : Promise.resolve(null);
+          p.then(function (aiEntries) {
+            if (!alive()) return;
+            var prepared = null;
+            source = 'local';
+            sourceTip = '';
+            if (aiEntries && aiEntries.length) {
+              var pAi = prepareEntries(aiEntries);
+              if (pAi.items.length) { prepared = pAi; source = 'ai'; }
+            }
+            if (!prepared) {
+              var localRes = window.SMEntry ? SMEntry.parse(text, { today: t, customers: names.customers, suppliers: names.suppliers }) : { entries: [] };
+              prepared = prepareEntries(localRes.entries || []);
+              source = 'local';
+              if (useCloud) sourceTip = 'AI 助手暂时没响应，已用本机识别';
+            }
+            parsing = false;
+            submitBtn.disabled = false;
+            statusEl.hidden = true;
+            statusEl.innerHTML = '';
+            items = prepared.items || [];
+            notes = prepared.notes || [];
+            if (!items.length) {
+              toParseMode();
+              statusEl.className = 'voice-status voice-status-empty';
+              statusEl.hidden = false;
+              statusEl.innerHTML = '<b>这句话里没认出能记的账</b><span>' + (notes.length ? esc(notes.join(' ')) + ' ' : '') +
+                '可以照着上面的例子说，比如「今天卖了2860，微信1800，现金1060」或「给老王送了320还没给钱」。</span>';
+              submitBtn.textContent = '再认一次';
+              return;
+            }
+            renderResult();
+          }).catch(function () {
+            if (!alive()) return;
+            parsing = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = '认一认';
+            statusEl.hidden = true;
+            showErr('刚才没认出来，请再点一次「认一认」；还不行就直接用「记一笔收入 / 记一笔送货」');
+          });
+        }
+
+        // ---- 确认保存 ----
+        function saveAll() {
+          clearErr();
+          var cards = $$('.vcard', resultEl);
+          if (!cards.length) return;
+          var plan = [], msg = '', firstBad = null;
+          cards.forEach(function (c) { c.classList.remove('invalid'); });
+          function fail(card, field, text) {
+            if (!msg) { msg = text; firstBad = field || card; }
+            if (card) card.classList.add('invalid');
+          }
+          for (var ci = 0; ci < cards.length; ci++) {
+            var card = cards[ci];
+            var it = items[Number(card.getAttribute('data-vcard'))];
+            if (!it) continue;
+            if (it.type === 'income') {
+              var dvEl = card.querySelector('[data-k="date"]');
+              if (!dvEl || !S.isValidYMD(dvEl.value)) { fail(card, dvEl, '有一笔收入还没选好日期，补上再保存'); break; }
+              var vals = {}, badEl = null;
+              ['cash', 'wechat', 'alipay', 'other'].forEach(function (k) {
+                var el = card.querySelector('[data-k="' + k + '"]');
+                var v = voiceReadAmount(el);
+                if (isNaN(v) || v > 99999999) { badEl = el; v = NaN; }
+                vals[k] = v;
+              });
+              if (badEl) { fail(card, badEl, '收入金额没看懂，请只填数字，比如 1280 或 1280.5'); break; }
+              var store = S.round2(vals.cash + vals.wechat + vals.alipay);
+              var total = S.round2(store + vals.other);
+              if (total <= 0) { fail(card, card.querySelector('[data-k="cash"]'), '有一笔收入的金额还是 0，填上金额或点「删掉」'); break; }
+              var noteEl = card.querySelector('[data-k="note"]');
+              plan.push({ type: 'income', date: dvEl.value, cash: S.round2(vals.cash), wechat: S.round2(vals.wechat), alipay: S.round2(vals.alipay), other: S.round2(vals.other), store: store, total: total, note: noteEl ? noteEl.value.trim().slice(0, 60) : '' });
+            } else if (it.type === 'delivery') {
+              var cEl = card.querySelector('[data-k="customer"]');
+              var customer = cEl.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+              if (!customer) { fail(card, cEl, '有一笔送货还没填送给谁，补上客户名字再保存'); break; }
+              var aEl = card.querySelector('[data-k="amount"]');
+              var dAmount = S.parseAmount(aEl.value);
+              if (isNaN(dAmount) || dAmount <= 0) { fail(card, aEl, '送货金额要填大于 0 的数字'); break; }
+              if (dAmount > 99999999) { fail(card, aEl, '送货金额太大了，检查一下是不是多输了 0'); break; }
+              var ddEl = card.querySelector('[data-k="date"]');
+              if (!S.isValidYMD(ddEl.value)) { fail(card, ddEl, '有一笔送货还没选好日期'); break; }
+              var sBtn = card.querySelector('[data-settled].on');
+              var settled = !!(sBtn && sBtn.getAttribute('data-settled') === '1');
+              var settleDate = '';
+              if (settled) {
+                var sdEl = card.querySelector('[data-k="settleDate"]');
+                settleDate = sdEl ? sdEl.value : ddEl.value;
+                if (!S.isValidYMD(settleDate)) { fail(card, sdEl, '有一笔已结清的送货还没选好结清日期'); break; }
+              }
+              var dnEl = card.querySelector('[data-k="note"]');
+              plan.push({ type: 'delivery', date: ddEl.value, customer: customer, amount: S.round2(dAmount), settled: settled, settleDate: settleDate, note: dnEl ? dnEl.value.trim().slice(0, 60) : (it.note || '') });
+            } else if (it.type === 'purchase') {
+              var supEl = card.querySelector('[data-k="supplier"]');
+              var supplier = supEl.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+              var paEl = card.querySelector('[data-k="amount"]');
+              var pAmount = S.parseAmount(paEl.value);
+              if (isNaN(pAmount) || pAmount <= 0) { fail(card, paEl, '进货金额要填大于 0 的数字'); break; }
+              if (pAmount > 99999999) { fail(card, paEl, '进货金额太大了，检查一下是不是多输了 0'); break; }
+              var pdEl = card.querySelector('[data-k="date"]');
+              if (!S.isValidYMD(pdEl.value)) { fail(card, pdEl, '有一笔进货还没选好日期'); break; }
+              var pBtn = card.querySelector('[data-paid].on');
+              var paid = !!(pBtn && pBtn.getAttribute('data-paid') === '1');
+              plan.push({ type: 'purchase', date: pdEl.value, supplier: supplier, amount: S.round2(pAmount), paid: paid });
+            } else if (it.type === 'settle') {
+              var stEl = card.querySelector('[data-k="date"]');
+              if (!S.isValidYMD(stEl.value)) { fail(card, stEl, '收欠款还没选好结清日期'); break; }
+              plan.push({ type: 'settle', targetId: it.targetId, date: stEl.value, customer: it.customer, amount: it.targetAmount });
+            }
+          }
+          if (msg) {
+            showErr(msg);
+            if (firstBad) {
+              try { firstBad.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+              try { if (firstBad.focus) firstBad.focus({ preventScroll: true }); } catch (e2) {}
+            }
+            return;
+          }
+
+          snapshot();
+          var parts = [];
+          var stamp = nowIso();
+          plan.forEach(function (pl) {
+            if (pl.type === 'income') {
+              var prev = S.getDaily(state, pl.date);
+              state.daily[pl.date] = {
+                cash: pl.cash, wechat: pl.wechat, alipay: pl.alipay, store: pl.store, other: pl.other,
+                note: pl.note || (prev && prev.note ? prev.note : ''),
+                updatedAt: stamp
+              };
+              ui.incomeMonth = S.monthOf(pl.date);
+              parts.push(S.dateCN(pl.date) + ' 收入 ' + S.fmtMoney(pl.total));
+            } else if (pl.type === 'delivery') {
+              ensureProfile('customer', pl.customer);
+              state.deliveries.push({
+                id: S.uid('d'), date: pl.date, customer: pl.customer, amount: pl.amount,
+                settled: pl.settled, settleDate: pl.settled ? pl.settleDate : '', note: pl.note || '', createdAt: stamp
+              });
+              ui.deliveryStatus = 'all'; ui.deliveryMonth = 'all'; ui.deliveryKeyword = ''; ui.deliveryLimit = 30;
+              parts.push(pl.customer + (pl.settled ? ' 已结清 ' : ' 欠 ') + S.fmtMoney(pl.amount));
+            } else if (pl.type === 'purchase') {
+              if (pl.supplier) ensureProfile('supplier', pl.supplier);
+              state.purchases.push({
+                id: S.uid('p'), date: pl.date, supplier: pl.supplier || VOICE_NO_SUPPLIER, amount: pl.amount,
+                paid: pl.paid, payDate: pl.paid ? pl.date : '', note: '', items: [], createdAt: stamp
+              });
+              ui.supplierStatus = 'all'; ui.supplierLimit = 30;
+              parts.push((pl.supplier || VOICE_NO_SUPPLIER) + (pl.paid ? ' 已付 ' : ' 欠货款 ') + S.fmtMoney(pl.amount));
+            } else if (pl.type === 'settle') {
+              var target = null;
+              for (var i = 0; i < state.deliveries.length; i++) {
+                if (state.deliveries[i].id === pl.targetId) { target = state.deliveries[i]; break; }
+              }
+              if (!target || target.settled) return;
+              target.settled = true;
+              target.settleDate = pl.date;
+              parts.push(pl.customer + ' 收款 ' + S.fmtMoney(target.amount));
+            }
+          });
+          ui.debtInit = false;
+          closeSheet(true);
+          persistAndRender();
+          var shown = parts.slice(0, 3).join('、') + (parts.length > 3 ? ' 等' : '');
+          toast('记好了 ' + parts.length + ' 笔：' + shown, { actions: [{ label: '撤销', fn: undoLast }], duration: 7000 });
+        }
+
+        submitBtn.addEventListener('click', function () {
+          if (parsing) return;
+          if (mode === 'result') saveAll();
+          else runParse();
         });
       }
     });
@@ -3284,6 +3982,7 @@
       case 'open-demo': enterDemo(); break;
       case 'demo-exit': exitDemo(); break;
       case 'open-add-menu': openAddMenu(); break;
+      case 'add-voice': openVoiceSheet(); break;
       case 'add-income': openIncomeSheet(getToday()); break;
       case 'add-delivery': openDeliverySheet(); break;
       case 'edit-income': openIncomeSheet(el.getAttribute('data-date')); break;
@@ -3348,7 +4047,7 @@
         var sm = el.getAttribute('data-mode') === 'local' ? 'local' : 'cloud';
         setScanMode(sm);
         renderPage();
-        toast(sm === 'local' ? '货单识别已切换为：仅本机识别（照片不上传）' : '货单识别已切换为：AI 高精度（DeepSeek）');
+        toast(sm === 'local' ? '已切换为：仅本机识别（照片和记账的话都不上传）' : '已切换为：AI 高精度（DeepSeek）');
         break;
       }
       case 'add-customer': openCustomerSheet(); break;

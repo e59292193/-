@@ -376,6 +376,63 @@ function localState(env, shopName, updatedAt) {
     assert.strictEqual(env.signInCalls.length, 0, 'getSession 卡住时不应再尝试登录');
   });
 
+  await test('云端一句话记账：带登录令牌调用 text-entry，返回结构化记录', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    const calls = [];
+    env.sandbox.fetch = async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          entries: [
+            { type: 'income', date: '2026-12-22', cash: 1060, wechat: 1800, alipay: 0, other: 0, statedTotal: 2860, unsplit: false },
+            { type: 'delivery', date: '2026-12-22', customer: '老王', amount: 320, settled: false, settleDate: '', note: '' }
+          ],
+          model: 'deepseek-flash'
+        })
+      };
+    };
+    const out = await env.sandbox.SMCloud.parseEntryText('今天卖了2860，微信1800，给老王送了320', {
+      today: '2026-12-22', customers: ['老王'], suppliers: ['鲜丰蔬菜']
+    });
+    assert.strictEqual(out.entries.length, 2);
+    assert.strictEqual(out.entries[0].wechat, 1800);
+    assert.strictEqual(out.entries[1].customer, '老王');
+    assert.strictEqual(calls.length, 1);
+    assert.ok(/\/functions\/v1\/text-entry$/.test(calls[0].url), '调用应指向 text-entry 云函数：' + calls[0].url);
+    assert.strictEqual(calls[0].init.headers.apikey, env.sandbox.SMCloudConfig.key);
+    assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer fake-token');
+    const body = JSON.parse(calls[0].init.body);
+    assert.strictEqual(body.text, '今天卖了2860，微信1800，给老王送了320');
+    assert.strictEqual(body.today, '2026-12-22');
+    assert.deepStrictEqual(body.customers, ['老王']);
+    assert.deepStrictEqual(body.suppliers, ['鲜丰蔬菜']);
+  });
+
+  await test('云端一句话记账：服务端报错信息能带回页面（页面据此降级本机解析）', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    env.sandbox.fetch = async () => ({
+      ok: false, status: 429,
+      json: async () => ({ error: 'upstream_busy', message: 'AI 识别太忙了，请稍后重试' })
+    });
+    let errMsg = '', errCode = '';
+    try { await env.sandbox.SMCloud.parseEntryText('今天卖了2860', {}); }
+    catch (e) { errMsg = e.message; errCode = e.code; }
+    assert.ok(/太忙/.test(errMsg), '应带出服务端提示：' + errMsg);
+    assert.strictEqual(errCode, 'upstream_busy');
+  });
+
+  await test('云端一句话记账：服务端一直不返回会按时超时', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    env.sandbox.fetch = () => new Promise(() => {});
+    const t0 = Date.now();
+    let errMsg = '';
+    try { await env.sandbox.SMCloud.parseEntryText('今天卖了2860', { timeoutMs: 80 }); }
+    catch (e) { errMsg = e.message; }
+    assert.ok(/超过|超时/.test(errMsg), '超时应给出明确提示：' + errMsg);
+    assert.ok(Date.now() - t0 < 1500, '超时不应等太久，实际 ' + (Date.now() - t0) + 'ms');
+  });
+
   console.log('\n全部 ' + passed + ' 项云端同步测试通过');
   process.exit(0); // 沙箱里的 60 秒轮询定时器会挂住事件循环，测试跑完直接退出
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -26,6 +26,7 @@
       suspend: noop, resume: noop, isSuspended: function () { return false; },
       getAccessToken: function () { return Promise.reject(new Error('未配置云端')); },
       recognizeReceipt: function () { return Promise.reject(new Error('未配置云端')); },
+      parseEntryText: function () { return Promise.reject(new Error('未配置云端')); },
       getStatus: function () { return { state: 'local', message: reason || '未配置云端' }; },
       statusText: function () { return reason || '未配置云端'; },
       statusClass: function () { return 'warn'; },
@@ -531,6 +532,74 @@
             body: JSON.stringify({
               image: image,
               today: opts.today || '',
+              suppliers: opts.suppliers || []
+            })
+          };
+          if (ac) init.signal = ac.signal;
+          return global.fetch(url, init).then(function (res) {
+            if (settled) return null;
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok) {
+                var err = new Error((data && data.message) || 'AI 识别失败');
+                err.code = (data && data.error) || ('http_' + res.status);
+                throw err;
+              }
+              return data;
+            });
+          });
+        }).then(function (data) {
+          if (data !== null) done(null, data);
+        }).catch(function (err) {
+          if (settled) return;
+          if (err && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+            var te = new Error('AI 识别超过 ' + Math.round(timeoutMs / 1000) + ' 秒没出结果');
+            te.code = 'timeout';
+            done(te);
+          } else {
+            done(err || new Error('AI 识别失败'));
+          }
+        });
+      });
+    },
+
+    /**
+     * 调用云端 AI（DeepSeek）把一句话拆成记账记录（每日收入 / 送货 / 进货 / 收欠款）。
+     * 有硬超时（默认 8 秒），失败或超时 reject，页面据此自动改用本机解析，不会一直转圈。
+     */
+    parseEntryText: function (text, opts) {
+      opts = opts || {};
+      var timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 8000;
+      var url = cfg.url.replace(/\/+$/, '') + '/functions/v1/text-entry';
+      return new Promise(function (resolve, reject) {
+        var settled = false;
+        var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          if (ac) { try { ac.abort(); } catch (e) {} }
+          var te = new Error('AI 识别超过 ' + Math.round(timeoutMs / 1000) + ' 秒没出结果');
+          te.code = 'timeout';
+          reject(te);
+        }, timeoutMs);
+        function done(err, data) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err); else resolve(data);
+        }
+        api.getAccessToken(Math.max(1500, Math.min(6000, Math.floor(timeoutMs / 2)))).then(function (token) {
+          if (settled) return null;
+          var init = {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: cfg.key,
+              Authorization: 'Bearer ' + token
+            },
+            body: JSON.stringify({
+              text: String(text || ''),
+              today: opts.today || '',
+              customers: opts.customers || [],
               suppliers: opts.suppliers || []
             })
           };
