@@ -463,45 +463,100 @@
      * 取当前登录令牌（用于调用云端 AI 识别函数）。
      * 没登录时用家庭固定账号静默登录一次拿令牌；只做身份校验，不触发账本同步（测试账号也不受影响）。
      */
-    getAccessToken: function () {
-      return client.auth.getSession().then(function (res) {
-        var session = res && res.data && res.data.session;
-        if (session && session.access_token) return session.access_token;
-        return client.auth.signInWithPassword({ email: cfg.account, password: cfg.password }).then(function (r2) {
-          if (r2 && r2.error) throw new Error('登录状态不可用');
-          return r2.data && r2.data.session ? r2.data.session.access_token : '';
-        });
-      }).then(function (token) {
-        if (!token) throw new Error('登录状态不可用');
-        return token;
+    getAccessToken: function (timeoutMs) {
+      var waitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? Math.min(timeoutMs, 8000) : 8000;
+      return new Promise(function (resolve, reject) {
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          reject(new Error('登录状态超时'));
+        }, waitMs);
+        function done(err, token) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err); else resolve(token);
+        }
+        var p;
+        try { p = client.auth.getSession(); }
+        catch (e) { done(new Error('登录状态不可用')); return; }
+        Promise.resolve(p).then(function (res) {
+          var session = res && res.data && res.data.session;
+          if (session && session.access_token) { done(null, session.access_token); return null; }
+          return client.auth.signInWithPassword({ email: cfg.account, password: cfg.password }).then(function (r2) {
+            if (r2 && r2.error) { done(new Error('登录状态不可用')); return; }
+            var token = r2 && r2.data && r2.data.session ? r2.data.session.access_token : '';
+            if (!token) { done(new Error('登录状态不可用')); return; }
+            done(null, token);
+          });
+        }).catch(function () { done(new Error('登录状态不可用')); });
       });
     },
 
-    /** 调用云端 AI（DeepSeek）识别货单照片；image 为 data:image/jpeg;base64,... 的 data URL */
+    /**
+     * 调用云端 AI（DeepSeek）识别货单照片；image 为 data:image/jpeg;base64,... 的 data URL。
+     * 有硬超时（默认 20 秒）：网络卡住 / 服务端长时间不返回也会 reject，页面据此自动改用本机识别，不会一直转圈。
+     */
     recognizeReceipt: function (image, opts) {
       opts = opts || {};
-      return api.getAccessToken().then(function (token) {
-        return global.fetch(cfg.url.replace(/\/+$/, '') + '/functions/v1/vision-receipt', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: cfg.key,
-            Authorization: 'Bearer ' + token
-          },
-          body: JSON.stringify({
-            image: image,
-            today: opts.today || '',
-            suppliers: opts.suppliers || []
-          })
-        }).then(function (res) {
-          return res.json().catch(function () { return {}; }).then(function (data) {
-            if (!res.ok) {
-              var err = new Error((data && data.message) || 'AI 识别失败');
-              err.code = (data && data.error) || ('http_' + res.status);
-              throw err;
-            }
-            return data;
+      var timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 20000;
+      var url = cfg.url.replace(/\/+$/, '') + '/functions/v1/vision-receipt';
+      return new Promise(function (resolve, reject) {
+        var settled = false;
+        var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          if (ac) { try { ac.abort(); } catch (e) {} }
+          var te = new Error('AI 识别超过 ' + Math.round(timeoutMs / 1000) + ' 秒没出结果');
+          te.code = 'timeout';
+          reject(te);
+        }, timeoutMs);
+        function done(err, data) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err); else resolve(data);
+        }
+        api.getAccessToken(Math.max(1500, Math.min(8000, Math.floor(timeoutMs / 2)))).then(function (token) {
+          if (settled) return null;
+          var init = {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: cfg.key,
+              Authorization: 'Bearer ' + token
+            },
+            body: JSON.stringify({
+              image: image,
+              today: opts.today || '',
+              suppliers: opts.suppliers || []
+            })
+          };
+          if (ac) init.signal = ac.signal;
+          return global.fetch(url, init).then(function (res) {
+            if (settled) return null;
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok) {
+                var err = new Error((data && data.message) || 'AI 识别失败');
+                err.code = (data && data.error) || ('http_' + res.status);
+                throw err;
+              }
+              return data;
+            });
           });
+        }).then(function (data) {
+          if (data !== null) done(null, data);
+        }).catch(function (err) {
+          if (settled) return;
+          if (err && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+            var te = new Error('AI 识别超过 ' + Math.round(timeoutMs / 1000) + ' 秒没出结果');
+            te.code = 'timeout';
+            done(te);
+          } else {
+            done(err || new Error('AI 识别失败'));
+          }
         });
       });
     },

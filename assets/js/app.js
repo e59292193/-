@@ -138,6 +138,7 @@
   var toastTimer = null;
   var scan = null;          // 货单照片识别状态（只在当前页面内存里，不上传照片）
   var scanPreviewUrl = '';
+  var scanSeq = 0;          // 每次重新选照片都换新编号，旧的识别结果/超时回调自动作废
 
   // 账号（两本账分开保存在 localStorage，互不影响）
   var ACCOUNT_KEY = 'family-supermarket-book-account-v1';
@@ -2023,8 +2024,9 @@
     if (scanPreviewUrl) { try { URL.revokeObjectURL(scanPreviewUrl); } catch (e) {} scanPreviewUrl = ''; }
     try { scanPreviewUrl = URL.createObjectURL(file); } catch (e) { scanPreviewUrl = ''; }
     var cloudScan = getScanMode() === 'cloud';
+    scanSeq += 1;
     scan = {
-      file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: 1,
+      file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: scanSeq,
       engine: '', passes: 0, aiError: '',
       privacy: cloudScan
         ? '照片会通过加密连接发给 DeepSeek 识别，只用于填写这张进货单；识别失败时会自动改用本机识别。'
@@ -2041,7 +2043,7 @@
       '</div>' +
       '<div class="scan-tools">' +
         '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-rotate" disabled>' + icon('undo') + '照片横了，转一下</button>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-repick" disabled>' + icon('upload') + '换一张</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-repick">' + icon('upload') + '换一张</button>' +
       '</div>' +
       '<div class="scan-progress" id="scanProgress">' +
         '<div class="scan-bar"><span id="scanBarFill" style="width:4%"></span></div>' +
@@ -2080,7 +2082,11 @@
 
   function updateScanTools() {
     var busy = !!(scan && scan.busy);
-    $$('.scan-tools .btn').forEach(function (b) { b.disabled = busy; });
+    $$('.scan-tools .btn').forEach(function (b) {
+      // 识别中也能随时“换一张”，不会被卡在一直在转的识别上
+      if (b.getAttribute('data-action') === 'scan-repick') b.disabled = false;
+      else b.disabled = busy;
+    });
   }
 
   function showScanCanvas(canvas) {
@@ -2156,18 +2162,27 @@
     else runLocalOcr(token);
   }
 
-  /** 云端 AI（DeepSeek）识别；失败自动退回本机识别 */
+  /** 云端 AI（DeepSeek）识别；超时或失败自动退回本机识别，不会一直转圈 */
   function runCloudScan(token) {
     if (!scan || scan.token !== token) return;
+    var CLOUD_TIMEOUT_MS = 20000;
+    var secs = 0;
+    var clock = setInterval(function () {
+      if (!scan || scan.token !== token || !scan.busy) { clearInterval(clock); return; }
+      secs += 1;
+      setScanProgress('正在用 AI 高精度识别货单…一般几秒出结果（已等 ' + secs + ' 秒，超过 ' + Math.round(CLOUD_TIMEOUT_MS / 1000) + ' 秒会自动改用本机识别）', 0.25, true);
+    }, 1000);
+    function stopClock() { clearInterval(clock); }
     setScanPrivacy('照片会通过加密连接发给 DeepSeek 识别，只用于填写这张进货单；识别失败时会自动改用本机识别。');
     setScanProgress('正在准备货单照片…', 0.08, true);
     var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
     SMOCR.prepareCloudImage(scan.file, scan.rotation).then(function (prep) {
       if (!prep || !scan || scan.token !== token) return null;
       showScanCanvas(prep.preview);
-      setScanProgress('正在用 AI 高精度识别货单…一般几秒出结果，请稍等', 0.25, true);
-      return SMCloud.recognizeReceipt(prep.dataUrl, { today: getToday(), suppliers: names });
+      setScanProgress('正在用 AI 高精度识别货单…一般几秒出结果（超过 ' + Math.round(CLOUD_TIMEOUT_MS / 1000) + ' 秒会自动改用本机识别）', 0.25, true);
+      return SMCloud.recognizeReceipt(prep.dataUrl, { today: getToday(), suppliers: names, timeoutMs: CLOUD_TIMEOUT_MS });
     }).then(function (out) {
+      stopClock();
       if (out === null || !scan || scan.token !== token) return;
       var result = normalizeAiResult(out && out.result);
       if (!result.supplier && !(result.amount > 0) && !(result.items && result.items.length)) {
@@ -2183,12 +2198,13 @@
       renderScanResult();
       updateScanTools();
     }).catch(function (err) {
+      stopClock();
       if (!scan || scan.token !== token) return;
       // 云端不可用（断网 / 余额不足 / 超时等）→ 自动改用本机识字，保证还能用
       scan.aiError = (err && err.message) || 'AI 识别暂时不可用';
-      toast('AI 识别没成功（' + scan.aiError + '），已自动改用本机识别', { duration: 4500 });
+      toast('AI 识别没成功（' + scan.aiError + '），已自动改用本机识别', { duration: 5000 });
       setScanPrivacy('AI 识别暂时不可用，已自动改用本机识别；照片只在这台设备上处理，不会上传。');
-      setScanProgress('AI 识别暂时不可用，已自动改用本机识别…', 0.1, true);
+      setScanProgress('AI 识别没成功，已自动改用本机识别…', 0.1, true);
       runLocalOcr(token);
     });
   }
@@ -2467,7 +2483,7 @@
         '<div class="more-col">' + accountCard + shopCard + cloudCard + scanModeCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.6' +
+      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.7' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';

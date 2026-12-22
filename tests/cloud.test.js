@@ -349,6 +349,33 @@ function localState(env, shopName, updatedAt) {
     assert.ok(/余额不足/.test(errMsg), '应带出服务端提示：' + errMsg);
   });
 
+  await test('云端 AI 识别：服务端一直不返回会按时超时，页面能自动改用本机识别', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    env.sandbox.fetch = () => new Promise(() => {});
+    const t0 = Date.now();
+    let errMsg = '';
+    try { await env.sandbox.SMCloud.recognizeReceipt('data:image/jpeg;base64,AAAA', { timeoutMs: 80 }); }
+    catch (e) { errMsg = e.message; }
+    const dt = Date.now() - t0;
+    assert.ok(/超过|超时/.test(errMsg), '超时应给出明确提示：' + errMsg);
+    assert.ok(dt < 1500, '超时不应等太久，实际 ' + dt + 'ms');
+  });
+
+  await test('云端 AI 识别：登录状态一直拿不到时也会超时，不会永远停在“正在识别”', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    env.client.auth.getSession = () => new Promise(() => {});
+    let errMsg = '';
+    let tokenMsg = '';
+    try { await env.sandbox.SMCloud.getAccessToken(60); } catch (e) { tokenMsg = e.message; }
+    assert.ok(/超时/.test(tokenMsg), '取令牌应有超时：' + tokenMsg);
+    const t0 = Date.now();
+    try { await env.sandbox.SMCloud.recognizeReceipt('data:image/jpeg;base64,AAAA', { timeoutMs: 100 }); }
+    catch (e) { errMsg = e.message; }
+    assert.ok(/超过|超时/.test(errMsg), '识别应在总超时内结束：' + errMsg);
+    assert.ok(Date.now() - t0 < 1500, '不应等太久');
+    assert.strictEqual(env.signInCalls.length, 0, 'getSession 卡住时不应再尝试登录');
+  });
+
   console.log('\n全部 ' + passed + ' 项云端同步测试通过');
   process.exit(0); // 沙箱里的 60 秒轮询定时器会挂住事件循环，测试跑完直接退出
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -107,16 +107,21 @@ Deno.serve(async (req) => {
   const auth = req.headers.get('Authorization') || '';
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) return reply(401, { error: 'unauthorized', message: '请先登录家庭账号' });
+  const authAc = new AbortController();
+  const authTimer = setTimeout(() => authAc.abort(), 6000);
   try {
     const ur = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
+      signal: authAc.signal,
     });
-    if (!ur.ok) return reply(401, { error: 'unauthorized', message: '登录状态已失效，请重试' });
+    if (!ur.ok) { clearTimeout(authTimer); return reply(401, { error: 'unauthorized', message: '登录状态已失效，请重试' }); }
     const user = await ur.json();
-    if (!user || !user.id) return reply(401, { error: 'unauthorized', message: '登录状态已失效，请重试' });
+    if (!user || !user.id) { clearTimeout(authTimer); return reply(401, { error: 'unauthorized', message: '登录状态已失效，请重试' }); }
   } catch (_e) {
+    clearTimeout(authTimer);
     return reply(503, { error: 'auth_unreachable', message: '暂时无法校验登录状态' });
   }
+  clearTimeout(authTimer);
 
   // 2. 读取请求
   let body: any;
@@ -136,8 +141,9 @@ Deno.serve(async (req) => {
     : [];
 
   // 3. 调用 DeepSeek 视觉模型（关闭思考模式，直接输出简短 JSON，又快又省）
+  // 超时设在 15 秒内：前端 20 秒就放弃并改用本机识别，云端要先一步返回明确的超时提示
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 55000);
+  const timer = setTimeout(() => ac.abort(), 15000);
   let ds: Response;
   try {
     ds = await fetch('https://api.deepseek.com/chat/completions', {
@@ -160,12 +166,12 @@ Deno.serve(async (req) => {
     });
   } catch (err: any) {
     clearTimeout(timer);
-    if (err?.name === 'AbortError') return reply(504, { error: 'timeout', message: 'AI 识别超时了，请重试' });
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') return reply(504, { error: 'timeout', message: 'AI 识别超时了，请重试' });
     return reply(502, { error: 'network', message: '连不上 AI 识别服务' });
   }
-  clearTimeout(timer);
 
   if (!ds.ok) {
+    clearTimeout(timer);
     let upstreamMsg = '';
     try {
       const e = await ds.json();
@@ -179,7 +185,15 @@ Deno.serve(async (req) => {
     return reply(502, { error: 'upstream_error', message: 'AI 识别暂时不可用，请稍后重试' });
   }
 
-  const data = await ds.json();
+  let data: any;
+  try {
+    data = await ds.json();
+  } catch (err: any) {
+    clearTimeout(timer);
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') return reply(504, { error: 'timeout', message: 'AI 识别超时了，请重试' });
+    return reply(502, { error: 'upstream_error', message: 'AI 识别返回内容读不出来，请重试' });
+  }
+  clearTimeout(timer);
   const content = data?.choices?.[0]?.message?.content || '';
   let parsed: any;
   try {

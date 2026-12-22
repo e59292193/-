@@ -614,25 +614,34 @@
       if (file.size > 25 * 1024 * 1024) { reject(new Error('照片太大了（超过 25MB），请换一张或先用手机相册压缩一下')); return; }
       var url = URL.createObjectURL(file);
       var img = new Image();
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(url);
+        reject(new Error('照片读取超时了，请换一张再试'));
+      }, 15000);
+      function finish(err, data) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        if (err) reject(err); else resolve(data);
+      }
       img.onload = function () {
         try {
           var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
           if (!w || !h) throw new Error('bad image');
           var base = drawBase(img, rotation);
-          URL.revokeObjectURL(url);
           var enh = enhanceCanvas(base);
           var bin = null;
           try { bin = binarizeCanvas(enh.canvas, enh.gray); } catch (e) { bin = null; }
-          resolve({ preview: enh.canvas, gray: enh.canvas, binary: bin });
+          finish(null, { preview: enh.canvas, gray: enh.canvas, binary: bin });
         } catch (e) {
-          URL.revokeObjectURL(url);
-          reject(new Error('照片读取失败，请换一张再试'));
+          finish(new Error('照片读取失败，请换一张再试'));
         }
       };
-      img.onerror = function () {
-        URL.revokeObjectURL(url);
-        reject(new Error('照片读取失败，请换一张再试'));
-      };
+      img.onerror = function () { finish(new Error('照片读取失败，请换一张再试')); };
       img.src = url;
     });
   }
@@ -762,6 +771,20 @@
       if (file.size > 25 * 1024 * 1024) { reject(new Error('照片太大了（超过 25MB），请换一张或先用手机相册压缩一下')); return; }
       var url = URL.createObjectURL(file);
       var img = new Image();
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(url);
+        reject(new Error('照片读取超时了，请换一张再试'));
+      }, 15000);
+      function finish(err, data) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        if (err) reject(err); else resolve(data);
+      }
       img.onload = function () {
         try {
           var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
@@ -780,15 +803,13 @@
           ctx.translate(outW / 2, outH / 2);
           ctx.rotate(rot * Math.PI / 180);
           ctx.drawImage(img, -cw / 2, -ch / 2, cw, ch);
-          URL.revokeObjectURL(url);
           var dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-          resolve({ preview: canvas, dataUrl: dataUrl });
+          finish(null, { preview: canvas, dataUrl: dataUrl });
         } catch (e) {
-          URL.revokeObjectURL(url);
-          reject(new Error('照片读取失败，请换一张再试'));
+          finish(new Error('照片读取失败，请换一张再试'));
         }
       };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('照片读取失败，请换一张再试')); };
+      img.onerror = function () { finish(new Error('照片读取失败，请换一张再试')); };
       img.src = url;
     });
   }
