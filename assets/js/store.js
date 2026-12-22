@@ -1061,14 +1061,32 @@
       };
     });
 
-    // ---- 6. 进货记录：近半年，大部分已付款，留少量应付 ----
+    // ---- 6. 进货记录：近半年，大部分已付款，留少量应付；每笔带 2–3 种货品明细 ----
     var purchaseNotes = ['大米 10 袋、油 4 桶', '饮料 8 箱', '蔬菜一批', '调味品补货', '纸巾洗化用品', '文具小百货'];
+    var suppGoods = {
+      '福源批发部': [['大米', '袋', 118], ['食用油', '桶', 72], ['面粉', '袋', 98], ['挂面', '箱', 55]],
+      '文具日用百货': [['抽纸', '提', 26], ['洗衣液', '桶', 42], ['牙膏', '盒', 15], ['洗洁精', '桶', 18], ['笔记本', '本', 6]],
+      '鲜果蔬菜直供': [['土豆', '袋', 65], ['白菜', '筐', 48], ['西红柿', '筐', 85], ['黄瓜', '筐', 60], ['鸡蛋', '箱', 128]],
+      '饮料冷饮批发': [['矿泉水', '箱', 28], ['可乐', '箱', 58], ['果汁', '箱', 62], ['冰红茶', '箱', 48], ['雪糕', '箱', 95]],
+      '恒信调味品': [['酱油', '箱', 75], ['陈醋', '箱', 65], ['食盐', '袋', 35], ['白糖', '袋', 42], ['味精', '袋', 58]]
+    };
     var pseq = 0;
     for (var ago2 = 170; ago2 >= 0; ago2--) {
       if (rnd() < 0.55) continue;
       var pDate = addDays(today, -ago2);
       var def = suppDefs[Math.floor(rnd() * suppDefs.length)];
-      var amt = Math.round((def.low + rnd() * (def.high - def.low)) / 10) * 10;
+      var goods = suppGoods[def.name] || suppGoods['福源批发部'];
+      var itemCount = 2 + Math.floor(rnd() * 2);
+      var picked = {};
+      var items = [];
+      while (items.length < itemCount) {
+        var gi = Math.floor(rnd() * goods.length);
+        if (picked[gi]) continue;
+        picked[gi] = true;
+        var g = goods[gi];
+        items.push({ name: g[0], qty: 1 + Math.floor(rnd() * 8), unit: g[1], price: g[2] });
+      }
+      var amt = round2(items.reduce(function (sum, it) { return sum + it.qty * it.price; }, 0));
       var delay = 1 + Math.floor(rnd() * 12);
       var paid = ago2 > delay ? rnd() < 0.74 : rnd() < 0.25;
       var payDate = '';
@@ -1085,6 +1103,7 @@
         paid: paid,
         payDate: payDate,
         note: purchaseNotes[Math.floor(rnd() * purchaseNotes.length)],
+        items: items,
         createdAt: pDate + 'T' + pad2(8 + Math.floor(rnd() * 8)) + ':' + pad2(Math.floor(rnd() * 4) * 15) + ':00.000Z'
       });
     }

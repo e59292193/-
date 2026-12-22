@@ -326,6 +326,8 @@ test('示例数据不变量与规模', () => {
   assert.ok(months.every(m => m.total > 0), '近 6 个月均有收入');
   assert.ok(s.customers.length >= 4 && s.suppliers.length >= 4 && s.purchases.length > 30, '示例应包含客户/供应商/进货');
   assert.ok(S.payablesSummary(s, today).total > 0, '示例应有应付货款');
+  assert.ok(s.purchases.every(p => Array.isArray(p.items) && p.items.length >= 2), '示例进货应带 2 种以上货品明细');
+  assert.ok(s.purchases.every(p => Math.abs(S.purchaseItemsTotal(p.items) - p.amount) < 0.01), '示例进货的明细合计应等于进货金额');
   const st = S.monthStats(s, S.monthOf(today));
   console.log('    示例规模：送货 ' + s.deliveries.length + ' 笔，日收入 ' + Object.keys(s.daily).length + ' 天，本月合计 ' + S.fmtMoney(st.total) + '，欠款 ' + S.fmtMoney(debt.total) + '（' + debt.customers + ' 位客户），近 6 月：' + months.map(m => S.fmtCompact(m.total)).join(' / '));
 });

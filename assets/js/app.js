@@ -145,7 +145,38 @@
   var ACCOUNT_KEY = 'family-supermarket-book-account-v1';
   var FAMILY_STORAGE_KEY = 'family-supermarket-book-v1';
   var TEST_STORAGE_KEY = 'family-supermarket-book-test-v1';
+  var TEST_SEED_KEY = 'family-supermarket-book-test-seed-v1';
+  var TEST_SEED_VERSION = 'sample-2';
   var currentAccount = 'family'; // 'family' 家庭账号（同步云端） | 'test' 测试账号（只存本机，不同步）
+
+  /** 测试账号示例账本：近半年每日收入、送货、欠款、客户/供应商、带货品明细的进货记录 */
+  function buildTestSampleState() {
+    var s = S.generateSampleData(getToday());
+    s.shopName = '测试超市';
+    s.onboarded = true;
+    s.createdAt = nowIso();
+    s.updatedAt = nowIso();
+    s.lastBackupAt = '';
+    return s;
+  }
+
+  function readTestSeed() {
+    try { return localStorage.getItem(TEST_SEED_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function markTestSeeded() {
+    try { localStorage.setItem(TEST_SEED_KEY, TEST_SEED_VERSION); } catch (e) {}
+  }
+
+  /** 读取测试账号账本：第一次用（或旧版测试数据还没换）时，自动填入一份完整示例数据 */
+  function loadTestState() {
+    var saved = S.loadState();
+    if (saved && saved.onboarded && readTestSeed() === TEST_SEED_VERSION) return saved;
+    saved = buildTestSampleState();
+    S.saveState(saved);
+    markTestSeeded();
+    return saved;
+  }
 
   function readAccountPref() {
     try { return localStorage.getItem(ACCOUNT_KEY) === 'test' ? 'test' : 'family'; } catch (e) { return 'family'; }
@@ -484,13 +515,7 @@
     if (name === 'test') {
       // 先暂停云端同步，再切换账本，保证测试数据不会传到云端
       if (window.SMCloud && typeof SMCloud.suspend === 'function') SMCloud.suspend();
-      var savedT = S.loadState();
-      if (!savedT || !savedT.onboarded) {
-        savedT = S.emptyState(nowIso());
-        savedT.onboarded = true;
-        savedT.shopName = '测试超市';
-        S.saveState(savedT);
-      }
+      var savedT = loadTestState();
       realState = savedT;
       state = savedT;
       undoSnapshot = null;
@@ -499,7 +524,7 @@
       resetUiAfterDataChange();
       renderPage();
       window.scrollTo(0, 0);
-      toast('已切到测试账号：数据只保存在本机，不会同步到云端', { duration: 4500 });
+      toast('已切到测试账号：已填好一份示例数据（只保存在本机，不会同步到云端）', { duration: 4500 });
     } else {
       hideTestBanner();
       var saved = S.loadState();
@@ -520,6 +545,28 @@
       if (window.SMCloud && typeof SMCloud.resume === 'function') SMCloud.resume();
       toast('已切回家庭账号，正在同步云端…', { duration: 3500 });
     }
+  }
+
+  /** 测试账号：一键恢复成完整示例数据（不影响家庭账号和云端） */
+  function resetTestSample() {
+    if (currentAccount !== 'test') return;
+    openConfirm({
+      title: '重新填充示例数据？',
+      text: '测试账号里现在的记录会被替换成一份完整的示例账本（近半年收入、送货、欠款、供应商和进货明细）。家庭账号和云端账本不受影响。',
+      confirmText: '重新填充',
+      onConfirm: function () {
+        var s = buildTestSampleState();
+        realState = s;
+        state = s;
+        undoSnapshot = null;
+        S.saveState(s);
+        markTestSeeded();
+        resetUiAfterDataChange();
+        renderPage();
+        window.scrollTo(0, 0);
+        toast('已重新填充测试数据', { duration: 3000 });
+      }
+    });
   }
 
   function startReal() {
@@ -2399,6 +2446,12 @@
         '<button type="button" class="backup-btn acct-btn' + (isTestAcct ? ' is-current' : '') + '" data-action="switch-account" data-account="test">' +
           '<span class="backup-btn-ico gold">' + icon('edit') + '</span><span class="backup-btn-text"><b>测试账号' + (isTestAcct ? ' · 使用中' : '') + '</b><small>只存本机，随便试不会传到云端</small></span></button>' +
       '</div>' +
+      (isTestAcct
+        ? '<div class="test-reset-row">' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="test-reset">' + icon('undo') + ' 重新填充示例数据</button>' +
+            '<span class="field-hint">测试账号已预置一份完整的示例账本（近半年收入、送货、欠款、供应商、进货明细）；点这里可随时恢复成这份示例。</span>' +
+          '</div>'
+        : '') +
       '<p class="field-hint">两个账号的账本分开保存。切到测试账号后可以放心记、删、改，云端账本不会被改动；点顶部蓝色提示条的「切回家庭账号」或这里一下就能切回来。</p>' +
     '</section>';
 
@@ -3290,6 +3343,7 @@
       case 'go-customers': navigate('customers'); break;
       case 'go-suppliers': navigate('suppliers'); break;
       case 'switch-account': switchAccount(el.getAttribute('data-account')); break;
+      case 'test-reset': resetTestSample(); break;
       case 'scan-mode': {
         var sm = el.getAttribute('data-mode') === 'local' ? 'local' : 'cloud';
         setScanMode(sm);
@@ -3464,7 +3518,7 @@
 
     currentAccount = readAccountPref();
     S.setStorageKey(currentAccount === 'test' ? TEST_STORAGE_KEY : FAMILY_STORAGE_KEY);
-    var saved = S.loadState();
+    var saved = currentAccount === 'test' ? loadTestState() : S.loadState();
     if (currentAccount === 'test') showTestBanner(); else hideTestBanner();
     if (saved && saved.onboarded) {
       realState = saved;
