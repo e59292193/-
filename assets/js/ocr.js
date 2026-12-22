@@ -28,9 +28,20 @@
     return s;
   }
 
+  /** OCR 经常把中文词拆成“合 计 金 额”“大 米”，把中文字之间的空格收掉（不碰中文字和数字之间的空格） */
+  function tightenCJK(s) {
+    var out = String(s || '');
+    for (var i = 0; i < 4; i++) {
+      var prev = out;
+      out = out.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1');
+      if (out === prev) break;
+    }
+    return out;
+  }
+
   function cleanLines(text) {
     return normalizeText(text).split('\n').map(function (l) {
-      return l.replace(/\s+/g, ' ').trim();
+      return tightenCJK(l.replace(/\s+/g, ' ').trim());
     }).filter(function (l) { return l.length > 0; });
   }
 
@@ -57,6 +68,11 @@
         if (S.isValidYMD(ymdTry) && ymdTry > today && Number(m[1]) > Number(today.slice(5, 7))) y = todayY - 1;
         add(y, m[1], m[2], idx, 1, 'md');
       }
+      // 带“日期/开单”等字样的行：容忍 OCR 把分隔符认成别的字符（2026 12 21 / 2026年12月21日）
+      if (/(日期|开单|送货日|进货日|单据日|时间)/.test(compact(line))) {
+        var loose = line.match(/(20\d{2})\D{0,3}(\d{1,2})\D{0,3}(\d{1,2})/);
+        if (loose) add(loose[1], loose[2], loose[3], idx, 2, 'loose');
+      }
     });
 
     function add(y, mo, d, lineIdx, kindScore, kind) {
@@ -68,7 +84,7 @@
       var score = kindScore;
       if (ymd <= today) score += 3; else score -= 3;
       if (y === todayY) score += 1;
-      if (/(日期|开单|送货|进货|单据|制单|时间)/.test(line)) score += 4;
+      if (/(日期|开单|送货|进货|单据|制单|时间)/.test(compact(line))) score += 4;
       cands.push({ ymd: ymd, score: score, order: cands.length, future: ymd > today });
     }
 
@@ -106,13 +122,48 @@
     return out;
   }
 
+  /* ---------- 中文大写金额（货单只写“柒佰肆拾元整”时兜底） ---------- */
+
+  var CN_DIGIT = { '零': 0, '〇': 0, '一': 1, '壹': 1, '二': 2, '贰': 2, '两': 2, '三': 3, '叁': 3, '四': 4, '肆': 4, '五': 5, '伍': 5, '六': 6, '陆': 6, '七': 7, '柒': 7, '八': 8, '捌': 8, '九': 9, '玖': 9 };
+  var CN_UNIT = { '十': 10, '拾': 10, '百': 100, '佰': 100, '千': 1000, '仟': 1000 };
+
+  function cnInteger(str) {
+    var total = 0, section = 0, number = 0;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str[i];
+      if (ch in CN_DIGIT) number = CN_DIGIT[ch];
+      else if (ch in CN_UNIT) { section += (number || 1) * CN_UNIT[ch]; number = 0; }
+      else if (ch === '万' || ch === '萬') { section += number; total += (section || 1) * 10000; section = 0; number = 0; }
+      else if (ch === '亿') { section += number; total = (total + section) * 100000000; section = 0; number = 0; }
+      else return NaN;
+    }
+    return total + section + number;
+  }
+
+  function parseChineseAmount(lines) {
+    var best = null;
+    lines.forEach(function (line) {
+      var c = compact(line);
+      if (!/(元|圆)/.test(c)) return;
+      var m = c.match(/([零〇一壹二贰两三叁四肆五伍六陆七柒八捌九玖十拾百佰千仟万萬亿]+)[元圆](?:([零〇一壹二贰两三叁四肆五伍六陆七柒八捌九玖])角)?(?:([零〇一壹二贰两三叁四肆五伍六陆七柒八捌九玖])分)?/);
+      if (!m) return;
+      var intPart = cnInteger(m[1]);
+      if (!isFinite(intPart) || intPart <= 0) return;
+      var val = intPart + (m[2] ? CN_DIGIT[m[2]] * 0.1 : 0) + (m[3] ? CN_DIGIT[m[3]] * 0.01 : 0);
+      var score = /(合计|总计|大写|金额|应收|应付|实付|实收|货款)/.test(c) ? 2 : 1;
+      if (!best || score > best.score || (score === best.score && val > best.value)) best = { value: val, score: score };
+    });
+    return best ? Math.round(best.value * 100) / 100 : 0;
+  }
+
   function parseAmount(lines) {
     var best = null;
     var seq = 0;
     lines.forEach(function (line) {
-      var isDateLine = /(日期|时间|开单日|送货日)/.test(line);
-      var isQtyLine = /(数量|件数|重量|斤数)/.test(line) && !/(金额|价款|合计|总计|元|¥)/.test(line);
-      var kw = /(合计|总计|总金额|金额合计|应收|应付|实付|实收|货款|总价|价税合计|人民币|一共|共计|总计金额)/.test(line);
+      var c = compact(line); // 关键字判断用去掉空格的版本，避免“合 计”认不出来
+      var isDateLine = /(日期|时间|开单日|送货日)/.test(c);
+      var isQtyLine = /(数量|件数|重量|斤数)/.test(c) && !/(金额|价款|合计|总计|元|¥)/.test(c);
+      var kw = /(合计|总计|总金额|金额合计|合计金额|应收|应付|实付|实收|货款|总价|价税合计|人民币|一共|共计|小写|总额)/.test(c);
       var nums = extractNumbers(line);
       nums.forEach(function (n) {
         seq += 1;
@@ -126,7 +177,7 @@
         else if (n.decimals === 1) score += 1;
         if (isDateLine) score -= 8;
         if (isQtyLine) score -= 4;
-        if (/(电话|手机|单号|编号|账号|税号|No\.?|传真|微信)/i.test(line) && !n.hasCurrency && !kw) score -= 10;
+        if (/(电话|手机|单号|编号|账号|税号|No\.?|传真|微信)/i.test(c) && !n.hasCurrency && !kw) score -= 10;
         if (n.decimals === 0 && n.digits.length >= 7 && !kw && !n.hasCurrency) score -= 8;
         if (score <= 0) return;
         // 分数相同时取后面出现的（“合计 1200 优惠 50 实付 1150”里实付在最后）
@@ -135,7 +186,9 @@
         }
       });
     });
-    return best ? Math.round(best.value * 100) / 100 : 0;
+    if (best) return Math.round(best.value * 100) / 100;
+    // 数字一个都没认出来时，看货单上有没有中文大写金额（柒佰肆拾元整）
+    return parseChineseAmount(lines);
   }
 
   /* ---------- 供应商 ---------- */
@@ -154,7 +207,13 @@
     // “鑫源粮油商行 销货清单” 这类：把末尾的“送货单 / 销货清单”等单据标题去掉
     var parts = out.split(' ');
     while (parts.length > 1 && TITLE_TAIL.test(parts[parts.length - 1])) parts.pop();
-    return parts.join(' ').replace(/[\s:：,，.。\-—_]+$/g, '').trim();
+    var joined = parts.join(' ').replace(/[\s:：,，.。\-—_]+$/g, '').trim();
+    // 中文之间空格被收紧后，“鑫源粮油商行 销货清单”会连成一串，这里再去掉末尾单据标题
+    if (TITLE_TAIL.test(joined)) {
+      var stripped = joined.replace(/(送货单|销货单|销售单|销货清单|出库单|入库单|配送单|发货单|清单|收据|收条|货单|结账单|对账单|订单)$/, '').trim();
+      if (compact(stripped).length >= 2) joined = stripped;
+    }
+    return joined;
   }
 
   function looksLikeName(s) {
@@ -208,7 +267,7 @@
   /* ---------- 货品明细：每种货 {name, qty, unit, price} ---------- */
 
   var ITEM_STOP = /^(品名|商品|货品|名称|序号|规格|型号|单位|数量|单价|金额|小计|合计|总计|备注|送货单|销售单|出库单|入库单|配送单|发货单|收据|序号品名)/;
-  var UNIT_WORD = '袋|箱|件|桶|包|斤|公斤|kg|KG|提|盒|瓶|个|支|条|罐|对|双|张|卷|台|套|把|筐|份|板|扎|捆|只|杯|壶';
+  var UNIT_WORD = '袋|箱|件|桶|包|斤|公斤|千克|克|kg|KG|提|盒|瓶|个|支|条|罐|对|双|张|卷|台|套|把|筐|份|板|扎|捆|只|杯|壶';
 
   /** 把货品行后面剩下的文字拆成一个个独立数字（不把空格当千分位，避免把“50 500.00”并成 50500） */
   function numberTokens(rest) {
@@ -227,21 +286,34 @@
    */
   function parseItems(lines, fullText) {
     var items = [];
-    var hasPriceCol = /(单价|进价|价钱|价格)/.test(fullText);
-    var hasAmountCol = /(金额|小计|总价)/.test(fullText);
+    var cFull = compact(fullText);
+    var hasPriceCol = /(单价|进价|价钱|价格)/.test(cFull);
+    var hasAmountCol = /(金额|小计|总价)/.test(cFull);
+    // 带单位的行：允许“大米10袋”或“大米 10 袋”两种写法
+    var reUnit = new RegExp('^\\s*(?:\\d{1,2}[\\.,、\\)）]?\\s+)?([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9（）()\\/#\\-]{1,11}?)\\s*(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_WORD + ')(.*)$');
+    // 不带单位的行：名称和数量之间要有空格（避免把“可乐330ml”拆开）
+    var rePlain = new RegExp('^\\s*(?:\\d{1,2}[\\.,、\\)）]?\\s+)?([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9（）()\\/#\\-]{1,11}?)\\s+(\\d+(?:\\.\\d+)?)\\s*(.*)$');
     lines.forEach(function (line) {
       var c = compact(line);
       if (/(合计|总计|小计|大写|应收|应付|实收|实付|优惠|找零|日期|电话|手机|地址|单号|编号|签字|签收|制单|开单|收款|付款|微信|支付宝|银行|账号|税号)/.test(c)) return;
       if (!/\d/.test(line)) return;
-      var m = line.match(new RegExp('^\\s*(?:\\d{1,2}[\\.,、\\)）]?\\s+)?([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9（）()\\/#\\-]{1,11}?)\\s+(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_WORD + ')?(.*)$'));
-      if (!m) return;
+      var m = line.match(reUnit);
+      var unit = '', rest = '';
+      if (m) {
+        unit = m[3] || '';
+        rest = m[4] || '';
+      } else {
+        m = line.match(rePlain);
+        if (!m) return;
+        rest = m[3] || '';
+      }
       var name = m[1];
       if (ITEM_STOP.test(name) || ITEM_STOP.test(compact(name))) return;
       if (GENERIC_TITLE.test(name)) return;
+      if (/(单|合计|金额|电话|日期)$/.test(name) && name.length <= 4) return;
       var qty = Number(m[2]);
       if (!(qty > 0) || qty > 99999) return;
-      var unit = m[3] || '';
-      var nums = numberTokens(m[4] || '');
+      var nums = numberTokens(rest);
       if (!unit && nums.length === 0) return;
       // 没有单位、后面也只有一个数字时，只有表头明确写了“单价/金额”才敢认，避免把“乱码 123”当成货品
       if (!unit && nums.length === 1 && !hasPriceCol && !hasAmountCol) return;
@@ -359,11 +431,184 @@
     if (p) { p.then(function (w) { try { w.terminate(); } catch (e) {} }, function () {}); }
   }
 
+  var OCR_MAX_DIM = 2000;
+
+  function makeCanvas(w, h) {
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
   /**
-   * 把用户拍的照片画到 canvas 上：缩放、摆正、增强对比度，减少照片太大太暗导致的识别失败。
-   * @returns {Promise<HTMLCanvasElement>}
+   * 把原图摆正、自动裁掉四周深色桌面，再缩放到适合识别的尺寸（最长边 2000）。
+   * 小图会适当放大，让货单上的小字更大更清楚。
    */
-  function prepareCanvas(file, rotation) {
+  function drawBase(img, rotation) {
+    var w = img.naturalWidth || img.width;
+    var h = img.naturalHeight || img.height;
+    var crop = { x: 0, y: 0, w: w, h: h };
+
+    // 先在 700px 的小图上分析纸张范围（亮区域），纸张明显没占满画面时才裁
+    try {
+      var probeMax = 700;
+      var ps = Math.min(1, probeMax / Math.max(w, h));
+      var pw = Math.max(1, Math.round(w * ps)), ph = Math.max(1, Math.round(h * ps));
+      var probe = makeCanvas(pw, ph);
+      var pctx = probe.getContext('2d');
+      pctx.fillStyle = '#fff';
+      pctx.fillRect(0, 0, pw, ph);
+      pctx.drawImage(img, 0, 0, pw, ph);
+      var pd = pctx.getImageData(0, 0, pw, ph).data;
+      var hist = new Array(32).fill(0);
+      var total = pw * ph;
+      for (var i = 0; i < pd.length; i += 4) {
+        var lum = pd[i] * 0.299 + pd[i + 1] * 0.587 + pd[i + 2] * 0.114;
+        hist[Math.min(31, lum >> 3)]++;
+      }
+      var acc = 0, ref = 180;
+      for (var b = 0; b < 32; b++) {
+        acc += hist[b];
+        if (acc >= total * 0.7) { ref = b * 8 + 4; break; }
+      }
+      var thr = Math.max(90, Math.min(210, ref - 55));
+      var colHit = new Array(pw).fill(0), rowHit = new Array(ph).fill(0);
+      for (var y = 0; y < ph; y++) {
+        var rowOff = y * pw * 4;
+        for (var x = 0; x < pw; x++) {
+          var j = rowOff + x * 4;
+          var l2 = pd[j] * 0.299 + pd[j + 1] * 0.587 + pd[j + 2] * 0.114;
+          if (l2 > thr) { colHit[x]++; rowHit[y]++; }
+        }
+      }
+      function bounds(hits, len, other) {
+        var lo = -1, hi = -1, k;
+        for (k = 0; k < len; k++) { if (hits[k] > other * 0.12) { lo = k; break; } }
+        for (k = len - 1; k >= 0; k--) { if (hits[k] > other * 0.12) { hi = k; break; } }
+        return [lo, hi];
+      }
+      var bx = bounds(colHit, pw, ph), by = bounds(rowHit, ph, pw);
+      if (bx[0] >= 0 && by[0] >= 0 && bx[1] > bx[0] && by[1] > by[0]) {
+        var bw = (bx[1] - bx[0] + 1) / pw, bh = (by[1] - by[0] + 1) / ph;
+        var area = bw * bh;
+        if (area < 0.86 && area > 0.12 && bw > 0.35 && bh > 0.25) {
+          var padX = pw * 0.015, padY = ph * 0.015;
+          var x0 = Math.max(0, bx[0] - padX), x1 = Math.min(pw, bx[1] + 1 + padX);
+          var y0 = Math.max(0, by[0] - padY), y1 = Math.min(ph, by[1] + 1 + padY);
+          crop = { x: x0 / pw * w, y: y0 / ph * h, w: (x1 - x0) / pw * w, h: (y1 - y0) / ph * h };
+        }
+      }
+    } catch (e) { /* 分析失败就不裁，按整张识别 */ }
+
+    var rot = ((rotation || 0) % 360 + 360) % 360;
+    var longSide = Math.max(crop.w, crop.h);
+    var scale = Math.min(1, OCR_MAX_DIM / longSide);
+    if (longSide < 1200) scale = Math.min(2, 1400 / longSide);
+    var cw = Math.max(1, Math.round(crop.w * scale)), ch = Math.max(1, Math.round(crop.h * scale));
+    var outW = (rot % 180 === 0) ? cw : ch;
+    var outH = (rot % 180 === 0) ? ch : cw;
+    var out = makeCanvas(outW, outH);
+    var ctx = out.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(outW / 2, outH / 2);
+    ctx.rotate(rot * Math.PI / 180);
+    ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, -cw / 2, -ch / 2, cw, ch);
+    return out;
+  }
+
+  /** 转灰度，并按 2%~98% 分位拉伸对比度（照片偏暗、发灰时特别有用） */
+  function enhanceCanvas(src) {
+    var w = src.width, h = src.height;
+    var out = makeCanvas(w, h);
+    var octx = out.getContext('2d');
+    var imgData;
+    try { imgData = src.getContext('2d').getImageData(0, 0, w, h); }
+    catch (e) { octx.drawImage(src, 0, 0); return { canvas: out, gray: null }; }
+    var d = imgData.data;
+    var n = w * h;
+    var hist = new Uint32Array(256);
+    var i, p = 0;
+    for (i = 0; i < d.length; i += 4, p++) {
+      var g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0;
+      hist[g]++;
+    }
+    var lo = 0, hi = 255, acc = 0, v;
+    for (v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.02) { lo = v; break; } }
+    acc = 0;
+    for (v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.02) { hi = v; break; } }
+    if (hi - lo < 40) { lo = 0; hi = 255; }
+    var span = hi - lo;
+    var gray = new Uint8Array(n);
+    for (i = 0, p = 0; i < d.length; i += 4, p++) {
+      var val = ((d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 - lo) * 255 / span;
+      val = val < 0 ? 0 : (val > 255 ? 255 : Math.round(val));
+      gray[p] = val;
+      d[i] = d[i + 1] = d[i + 2] = val;
+    }
+    octx.putImageData(imgData, 0, 0);
+    return { canvas: out, gray: gray };
+  }
+
+  /** 局部自适应二值化（Sauvola）：阴影、光照不均的照片也能把字和纸分开 */
+  function binarizeCanvas(enhanced, gray) {
+    if (!gray) return null;
+    var w = enhanced.width, h = enhanced.height;
+    var W = w + 1;
+    var sum = new Uint32Array(W * (h + 1));
+    var sq = new Float64Array(W * (h + 1));
+    var x, y;
+    for (y = 0; y < h; y++) {
+      var rowSum = 0, rowSq = 0;
+      for (x = 0; x < w; x++) {
+        var g = gray[y * w + x];
+        rowSum += g;
+        rowSq += g * g;
+        sum[(y + 1) * W + (x + 1)] = sum[y * W + (x + 1)] + rowSum;
+        sq[(y + 1) * W + (x + 1)] = sq[y * W + (x + 1)] + rowSq;
+      }
+    }
+    var out = makeCanvas(w, h);
+    var octx = out.getContext('2d');
+    var imgData = octx.createImageData(w, h);
+    var od = imgData.data;
+    var r = Math.max(12, Math.round(Math.min(w, h) / 45));
+    if (r % 2 === 0) r += 1;
+    var k = 0.22, R = 128, dark = 0;
+    for (y = 0; y < h; y++) {
+      var y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+      for (x = 0; x < w; x++) {
+        var x0 = Math.max(0, x - r), x1 = Math.min(w - 1, x + r);
+        var area = (x1 - x0 + 1) * (y1 - y0 + 1);
+        var s = sum[(y1 + 1) * W + (x1 + 1)] - sum[y0 * W + (x1 + 1)] - sum[(y1 + 1) * W + x0] + sum[y0 * W + x0];
+        var s2 = sq[(y1 + 1) * W + (x1 + 1)] - sq[y0 * W + (x1 + 1)] - sq[(y1 + 1) * W + x0] + sq[y0 * W + x0];
+        var mean = s / area;
+        var varr = s2 / area - mean * mean;
+        var std = Math.sqrt(varr > 0 ? varr : 0);
+        var t = mean * (1 + k * (std / R - 1));
+        var idx = y * w + x;
+        var isDark = gray[idx] < t - 2;
+        if (isDark) dark++;
+        var o = idx * 4;
+        var c = isDark ? 0 : 255;
+        od[o] = od[o + 1] = od[o + 2] = c;
+        od[o + 3] = 255;
+      }
+    }
+    octx.putImageData(imgData, 0, 0);
+    var ratio = dark / (w * h);
+    // 黑像素太少或太多（过曝 / 彩色底 / 过暗）时二值图不可靠，返回 null 让流程只用灰度图
+    if (ratio < 0.002 || ratio > 0.4) return null;
+    return out;
+  }
+
+  /**
+   * 处理照片：摆正、裁边、灰度增强、生成黑白图。
+   * @returns {Promise<{preview: HTMLCanvasElement, gray: HTMLCanvasElement, binary: HTMLCanvasElement|null}>}
+   */
+  function prepareImage(file, rotation) {
     return new Promise(function (resolve, reject) {
       if (!file || !/^image\//.test(file.type || '')) { reject(new Error('请选择货单照片（jpg / png 图片）')); return; }
       if (file.size > 25 * 1024 * 1024) { reject(new Error('照片太大了（超过 25MB），请换一张或先用手机相册压缩一下')); return; }
@@ -371,39 +616,14 @@
       var img = new Image();
       img.onload = function () {
         try {
-          var w = img.naturalWidth || img.width;
-          var h = img.naturalHeight || img.height;
+          var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
           if (!w || !h) throw new Error('bad image');
-          var maxDim = 1800;
-          var scale = Math.min(1, maxDim / Math.max(w, h));
-          var cw = Math.max(1, Math.round(w * scale));
-          var ch = Math.max(1, Math.round(h * scale));
-          var rot = ((rotation || 0) % 360 + 360) % 360;
-          var outW = (rot % 180 === 0) ? cw : ch;
-          var outH = (rot % 180 === 0) ? ch : cw;
-          var canvas = document.createElement('canvas');
-          canvas.width = outW;
-          canvas.height = outH;
-          var ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, outW, outH);
-          ctx.translate(outW / 2, outH / 2);
-          ctx.rotate(rot * Math.PI / 180);
-          ctx.drawImage(img, -cw / 2, -ch / 2, cw, ch);
-          // 转灰度 + 提一点对比度，打印纸货单更清楚
-          try {
-            var imgData = ctx.getImageData(0, 0, outW, outH);
-            var d = imgData.data;
-            for (var i = 0; i < d.length; i += 4) {
-              var g = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-              g = (g - 128) * 1.22 + 128;
-              g = g < 0 ? 0 : (g > 255 ? 255 : g);
-              d[i] = d[i + 1] = d[i + 2] = g;
-            }
-            ctx.putImageData(imgData, 0, 0);
-          } catch (e) { /* 个别浏览器不允许读像素时，直接用原图识别 */ }
+          var base = drawBase(img, rotation);
           URL.revokeObjectURL(url);
-          resolve(canvas);
+          var enh = enhanceCanvas(base);
+          var bin = null;
+          try { bin = binarizeCanvas(enh.canvas, enh.gray); } catch (e) { bin = null; }
+          resolve({ preview: enh.canvas, gray: enh.canvas, binary: bin });
         } catch (e) {
           URL.revokeObjectURL(url);
           reject(new Error('照片读取失败，请换一张再试'));
@@ -417,21 +637,125 @@
     });
   }
 
-  /** 识别 canvas 上的文字；onProgress 收到 Tesseract 的进度对象 {status, progress} */
-  function recognizeCanvas(canvas, onProgress) {
-    return getWorker(onProgress).then(function (worker) {
-      return worker.recognize(canvas);
-    }).then(function (res) {
-      var data = (res && res.data) || {};
-      return { text: data.text || '', confidence: typeof data.confidence === 'number' ? data.confidence : 0 };
+  /** 解析结果的“完整度”打分，用来在多遍识别里挑最好的、并补齐缺的字段 */
+  function scoreResult(r, opts) {
+    var s = 0;
+    if (r.supplier) s += 2;
+    if (r.amount > 0) s += 5;
+    if (r.items && r.items.length) s += 4 + Math.min(r.items.length, 6);
+    if (r.date && r.date !== opts.today) s += 2;
+    if (r.note) s += 1;
+    return s;
+  }
+
+  /** 合并多遍结果：以得分最高的为主，用其他遍补上缺失的供应商 / 金额 / 日期，并把各遍认出的货品取并集 */
+  function mergeResults(tries, opts) {
+    var sorted = tries.slice().sort(function (a, b) {
+      return (b.score - a.score) || (b.confidence - a.confidence);
+    });
+    var base = JSON.parse(JSON.stringify(sorted[0].result));
+    var seenItem = {};
+    (base.items || []).forEach(function (it) { seenItem[it.name + '|' + it.qty + '|' + (it.unit || '') + '|' + it.price] = true; });
+    sorted.slice(1).forEach(function (it) {
+      var r = it.result;
+      if (!base.supplier && r.supplier) base.supplier = r.supplier;
+      if (!(base.amount > 0) && r.amount > 0) base.amount = r.amount;
+      if ((!base.date || base.date === opts.today) && r.date && r.date !== opts.today) base.date = r.date;
+      if (!base.note && r.note) base.note = r.note;
+      if (!base.paid && r.paid) { base.paid = true; base.payDate = r.payDate || opts.today; }
+    });
+    // 货品取并集：第一遍漏掉的行，第二/三遍认出来也能补回来
+    sorted.slice(1).forEach(function (it) {
+      (it.result.items || []).forEach(function (x) {
+        var key = x.name + '|' + x.qty + '|' + (x.unit || '') + '|' + x.price;
+        if (seenItem[key]) return;
+        var dup = (base.items || []).some(function (y) {
+          if (y.name === x.name && y.qty === x.qty) return true;
+          // 名字是前缀关系（“食用盐” vs 误认出来的“食用盐四箱”）视为同一行，不重复添加
+          if (y.name.length >= 2 && x.name.length >= 2 && (y.name.indexOf(x.name) === 0 || x.name.indexOf(y.name) === 0)) return true;
+          return false;
+        });
+        if (dup) return;
+        seenItem[key] = true;
+        base.items.push(x);
+      });
+    });
+    if (!base.items) base.items = [];
+    // 过滤明显认错的行：单独一行的小计不可能比整张货单总金额还大（比如把“金额”错认成了“单价”）
+    if (base.amount > 0 && base.items.length > 1) {
+      base.items = base.items.filter(function (x) {
+        var line = (Number(x.qty) || 0) * (Number(x.price) || 0);
+        return line <= base.amount + 0.5;
+      });
+    }
+    base.note = itemsToNote(base.items);
+    return base;
+  }
+
+  /**
+   * 多遍识别：先黑白图+整块模式；没认全就换灰度图、分栏模式再认，最后把几遍结果合并。
+   * onProgress 事件：{phase:'tesseract', info} / {phase:'pass', pass, total, label}
+   */
+  function recognizeReceipt(prepared, opts, onProgress) {
+    opts = opts || {};
+    var passes = [];
+    if (prepared.binary) passes.push({ canvas: prepared.binary, psm: '6', label: '黑白增强' });
+    passes.push({ canvas: prepared.gray, psm: '6', label: '灰度增强' });
+    if (prepared.binary) passes.push({ canvas: prepared.binary, psm: '4', label: '分栏模式' });
+    else passes.push({ canvas: prepared.gray, psm: '4', label: '分栏模式' });
+    var tries = [];
+
+    return getWorker(function (m) {
+      if (onProgress) onProgress({ phase: 'tesseract', info: m });
+    }).then(function (worker) {
+      var idx = 0;
+      function next() {
+        if (idx >= passes.length) return Promise.resolve();
+        var pass = passes[idx];
+        idx += 1;
+        if (onProgress) onProgress({ phase: 'pass', pass: idx, total: passes.length, label: pass.label });
+        return worker.setParameters({ tessedit_pageseg_mode: pass.psm, preserve_interword_spaces: '1' })
+          .then(function () { return worker.recognize(pass.canvas); })
+          .then(function (res) {
+            var data = (res && res.data) || {};
+            var text = data.text || '';
+            var conf = typeof data.confidence === 'number' ? data.confidence : 0;
+            var result = parseReceiptText(text, opts);
+            tries.push({ result: result, text: text, confidence: conf, score: scoreResult(result, opts), label: pass.label });
+            var merged = mergeResults(tries, opts);
+            var good = !!(merged.supplier && merged.amount > 0 && merged.items && merged.items.length);
+            // 货品合计和货单金额对不上，说明可能漏认了某一行货，继续换方式再认一遍
+            if (good && merged.items.length) {
+              var sum = 0;
+              merged.items.forEach(function (it) { sum += (Number(it.qty) || 0) * (Number(it.price) || 0); });
+              sum = Math.round(sum * 100) / 100;
+              if (merged.amount > sum + 0.5 || sum > merged.amount * 1.05 + 1) good = false;
+            }
+            if (!good && idx < passes.length) return next();
+          });
+      }
+      return next().then(function () {
+        if (!tries.length) throw new Error('没有识别到文字');
+        var best = tries.slice().sort(function (a, b) {
+          return (b.score - a.score) || (b.confidence - a.confidence);
+        })[0];
+        var merged = mergeResults(tries, opts);
+        return {
+          result: merged,
+          rawText: best.text,
+          confidence: best.confidence,
+          tries: tries.length,
+          pass: best.label
+        };
+      });
     });
   }
 
   var api = {
     parseReceiptText: parseReceiptText,
     normalizeText: normalizeText,
-    prepareCanvas: prepareCanvas,
-    recognizeCanvas: recognizeCanvas,
+    prepareImage: prepareImage,
+    recognizeReceipt: recognizeReceipt,
     resetWorker: resetWorker
   };
 

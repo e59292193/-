@@ -1860,7 +1860,7 @@
             hasAny: !!(name || qtyRaw || priceRaw || unit)
           };
         }
-        function recalcFromItems() {
+        function recalcFromItems(updateAmount) {
           var sum = 0;
           var anyFilled = false;
           itemRows().forEach(function (row) {
@@ -1872,6 +1872,7 @@
             if (subEl) subEl.textContent = S.fmtMoney(line);
           });
           sum = S.round2(sum);
+          if (updateAmount === false) return sum; // 刚打开表单时只算每行小计，不改已有的进货金额
           // 有货品就自动更新金额；所有行都清空了就保留原金额，方便只填总额的记法
           if (sum > 0) amountInput.value = S.fmtInput(sum);
           else if (anyFilled) amountInput.value = '';
@@ -1903,7 +1904,7 @@
           if (ni) { try { ni.focus(); } catch (e) {} }
           clearErr();
         });
-        recalcFromItems();
+        recalcFromItems(false); // 打开时只显示每行小计，金额保持已有值（可能是识别出的总额或手动改过的）
 
         form.addEventListener('submit', function (e) {
           e.preventDefault();
@@ -2087,31 +2088,43 @@
     var token = scan.token;
     updateScanTools();
     resetScanResultArea();
-    setScanProgress('正在准备照片…', 0.04);
+    setScanProgress('正在处理照片…', 0.04, true);
 
-    SMOCR.prepareCanvas(scan.file, scan.rotation).then(function (canvas) {
+    var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
+    var opts = { today: getToday(), suppliers: names };
+    var passNow = 1;
+    SMOCR.prepareImage(scan.file, scan.rotation).then(function (prepared) {
       if (!scan || scan.token !== token) return null;
-      showScanCanvas(canvas);
+      showScanCanvas(prepared.preview);
       setScanProgress('正在下载识字模型（约 12MB），第一次用要等一会儿，请别关页面…', 0.08, true);
-      return SMOCR.recognizeCanvas(canvas, function (m) {
-        if (!scan || scan.token !== token) return;
-        var st = (m && m.status) || '';
-        var pct = m && typeof m.progress === 'number' ? m.progress : 0;
-        if (/recognizing text/i.test(st)) {
-          setScanProgress('正在识别货单上的字…', 0.25 + pct * 0.75, false);
-        } else if (/loading language/i.test(st)) {
-          setScanProgress('正在下载识字模型（约 12MB），第一次用要等一会儿，请别关页面…', 0.08, true);
-        } else if (/initializing|loading tesseract core|loading script/i.test(st)) {
-          setScanProgress('正在准备识字引擎…', 0.04, true);
+      return SMOCR.recognizeReceipt(prepared, opts, function (evt) {
+        if (!scan || scan.token !== token || !evt) return;
+        if (evt.phase === 'pass') {
+          passNow = evt.pass || 1;
+          setScanProgress(passNow > 1
+            ? '第 1 遍没认全，正在换一种方式再认一遍（第 ' + passNow + '/' + evt.total + ' 遍）…'
+            : '正在识别货单上的字…', 0.25, true);
+        } else if (evt.phase === 'tesseract') {
+          var m = evt.info || {};
+          var st = m.status || '';
+          var pct = typeof m.progress === 'number' ? m.progress : 0;
+          if (/recognizing text/i.test(st)) {
+            setScanProgress(passNow > 1 ? ('正在仔细再认一遍（第 ' + passNow + ' 遍）…') : '正在识别货单上的字…',
+              0.2 + (passNow - 1) * 0.2 + pct * 0.2, false);
+          } else if (/loading language/i.test(st)) {
+            setScanProgress('正在下载识字模型（约 12MB），第一次用要等一会儿，请别关页面…', 0.08, true);
+          } else if (/initializing|loading tesseract core|loading script/i.test(st)) {
+            setScanProgress('正在准备识字引擎…', 0.04, true);
+          }
         }
       });
-    }).then(function (res) {
-      if (!res || !scan || scan.token !== token) return;
+    }).then(function (out) {
+      if (!out || !scan || scan.token !== token) return;
       scan.busy = false;
-      scan.confidence = res.confidence || 0;
-      scan.rawText = res.text || '';
-      var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
-      scan.result = SMOCR.parseReceiptText(scan.rawText, { today: getToday(), suppliers: names });
+      scan.confidence = out.confidence || 0;
+      scan.rawText = out.rawText || '';
+      scan.result = out.result;
+      scan.passes = out.tries || 1;
       renderScanResult();
       updateScanTools();
     }).catch(function (err) {
@@ -2137,12 +2150,21 @@
     if (prog) prog.hidden = true;
     var r = scan.result;
     var textLen = String(scan.rawText || '').replace(/\s+/g, '').length;
-    var weak = !r.supplier || !r.amount || textLen < 10 || scan.confidence < 45;
+    var itemsSum = S.purchaseItemsTotal(r.items || []);
+    var mismatch = !!(r.items && r.items.length && r.amount > 0 && Math.abs(itemsSum - r.amount) > 0.5);
+    var weak = !r.supplier || !r.amount || textLen < 10 || scan.confidence < 45 || mismatch;
     var itemsSummary = S.purchaseItemsSummary(r.items || []);
+    var warnText = '';
+    if (mismatch) {
+      warnText = '货品明细加起来是 ' + S.fmtMoney(itemsSum) + '，和货单总金额 ' + S.fmtMoney(r.amount) + ' 对不上，可能漏认了某一行货，请对照货单补上或核对单价。';
+    } else if (weak) {
+      warnText = '照片有点模糊，或者有些字没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍；也可以把货单拍正、拍近一点再试一次。';
+    }
     box.hidden = false;
     box.innerHTML =
-      '<div class="scan-head">' + icon('check') + '<b>认出来了，请核对一下</b></div>' +
-      (weak ? '<div class="scan-warn">' + icon('info') + '<span>照片有点模糊，或者有些字没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍。</span></div>' : '') +
+      '<div class="scan-head">' + icon('check') + '<b>认出来了，请核对一下</b>' +
+        (scan.passes > 1 ? '<span class="scan-pass-tag">自动换方式认了 ' + scan.passes + ' 遍</span>' : '') + '</div>' +
+      (warnText ? '<div class="scan-warn">' + icon('info') + '<span>' + esc(warnText) + '</span></div>' : '') +
       '<dl class="scan-list">' +
         '<div><dt>供应商</dt><dd>' + (r.supplier ? esc(r.supplier) : '<em>没认出来，待填</em>') + '</dd></div>' +
         '<div><dt>进货日期</dt><dd>' + esc(S.dateCN(r.date)) + '</dd></div>' +
@@ -2312,7 +2334,7 @@
         '<div class="more-col">' + accountCard + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.4' +
+      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.5' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';

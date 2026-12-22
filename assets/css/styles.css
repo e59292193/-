@@ -2473,3 +2473,4 @@ button.kpi:active { transform: scale(.985); }
 @media (max-width: 380px) {
   .item-row-grid { grid-template-columns: 1fr 1fr; }
 }
+.scan-pass-tag { margin-left: auto; flex: none; padding: 2px 8px; border-radius: 999px; background: var(--green-soft); color: var(--green-700); font-size: 11.5px; font-weight: 600; }

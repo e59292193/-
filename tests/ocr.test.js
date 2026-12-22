@@ -132,6 +132,50 @@ test('表头只有“单价”列时，单个数字按单价认；只有“金�
   ]);
 });
 
+test('OCR 把字拆开加空格（合 计 金 额、大 米、单 价）也能认出金额和每种货', () => {
+  const r = parse(`北 京 奔 源 益 盛 商 贸 有 限 公 司
+送 货 单
+日 期 ： 2026-12-21
+品 名 数 量 单 位 单 价 金 额
+大 米 20 袋 120 2400
+面 粉 5 袋 95 475
+合 计 金 额 （ 大 写 ） ： 贰 仟 捌 佰 柒 拾 伍 元 整
+小 写 ： ¥ 2,875.00`);
+  assert.strictEqual(r.supplier, '北京奔源益盛商贸有限公司');
+  assert.strictEqual(r.date, '2026-12-21');
+  assert.strictEqual(r.amount, 2875);
+  assert.deepStrictEqual(r.items, [
+    { name: '大米', qty: 20, unit: '袋', price: 120 },
+    { name: '面粉', qty: 5, unit: '袋', price: 95 }
+  ]);
+});
+
+test('数字金额没认出来时，用中文大写金额兜底（贰仟肆佰元整 → 2400）', () => {
+  const r = parse(`北京奔源益盛商贸有限公司
+日期：2026-12-21
+品名 数量 单价 金额
+大米 20袋 120 2400
+合计：贰仟肆佰元整`);
+  assert.strictEqual(r.amount, 2400);
+  assert.deepStrictEqual(r.items, [{ name: '大米', qty: 20, unit: '袋', price: 120 }]);
+});
+
+test('名称和数量之间没空格（大米20袋 120 2400）也能认出每种货和单价', () => {
+  const r = parse(`北京奔源益盛商贸有限公司
+日期 2026年12月21日
+品名 数量 单位 单价 金额
+大米20袋 120 2400
+面粉5袋 95 475
+合计2875元`);
+  assert.strictEqual(r.supplier, '北京奔源益盛商贸有限公司');
+  assert.strictEqual(r.date, '2026-12-21');
+  assert.strictEqual(r.amount, 2875);
+  assert.deepStrictEqual(r.items, [
+    { name: '大米', qty: 20, unit: '袋', price: 120 },
+    { name: '面粉', qty: 5, unit: '袋', price: 95 }
+  ]);
+});
+
 test('全角数字和符号（１２３４．５）也能认', () => {
   const r = parse(`幸福超市
 日期：２０２６－１２－２０
