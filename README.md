@@ -135,7 +135,7 @@
 - 接口：`get_ledger()` 读取整本账本（首次调用自动建店），`sync_ledger(shop, daily, deliveries, customers, suppliers, purchases)` 原子覆盖写入；只有登录用户能调用。
 - 账号：全家唯一固定账号 `mama@family-shop.cn`（密码 `123456`，已在 Supabase 后台创建并确认邮箱），写在 `assets/js/cloud-config.js` 里。
 - 前端：打开页面自动用固定账号登录并读取云端账本；每次改动防抖 1.5 秒后上传，失败 8 秒后自动重试，切后台/关页面前立即补发；其他设备的改动每分钟自动拉取。断网时照常记在本机，联网后自动补传。
-- AI 文字记账云函数：`supabase/functions/text-entry/index.ts`（校验家庭账号登录令牌 → 调 `deepseek-flash` 文本模型把一句话拆成结构化记录 → 服务端校验字段与金额；`verify_jwt=false` 但函数内校验登录；源码已入库，部署命令 `npx supabase functions deploy text-entry --project-ref pipbgjteyrgvwwyayxkw --no-verify-jwt`）。未部署或调用失败时前端自动降级为本机解析，功能照常可用，只是结果徽标显示「本机识别」。
+- AI 文字记账云函数：`supabase/functions/text-entry/index.ts`（已部署 v1：`verify_jwt=false`，但在函数内校验家庭账号登录令牌，未登录返回 401 → 调 `deepseek-flash` 文本模型、关闭思考模式、JSON 输出，约 1.7～2.2 秒出结果，单次约 850 输入 + 50 输出 tokens（不到 1 分钱）→ 服务端校验字段与金额、限制最多 8 笔）。重新部署：`npx supabase functions deploy text-entry --project-ref pipbgjteyrgvwwyayxkw --no-verify-jwt`。调用失败、超时或选了「仅本机识别」时前端自动降级为本机解析，功能照常可用，结果徽标显示「本机识别」。
 - AI 识图云函数：`supabase/functions/vision-receipt/index.ts`（已部署，`verify_jwt=false` 但在函数内校验 Supabase 登录令牌，未登录返回 401）；密钥 `DEEPSEEK_API_KEY` 用 Supabase Secrets 保存；调用 `deepseek-flash`（关闭思考模式、JSON 输出，单张货单约 1400 输入 + 150 输出 tokens，空闲时段约 ¥0.002/次）。返回结果在服务端和前端都会做字段校验与限长。`key.txt` 只在本地用于配置密钥，绝不提交。
 - 已验证：登录、建店、写入、回读、跨账号隔离、匿名拒绝、店名合并与自动登录回归测试均通过。
 
