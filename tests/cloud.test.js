@@ -21,6 +21,8 @@ function makeEnv(cloudRaw) {
   const authCbs = [];
   const winHandlers = {};
   const docHandlers = {};
+  let holdNext = false;
+  let holdResolve = null;
 
   function emit(event, session) {
     authCbs.forEach((cb) => { try { cb(event, session); } catch (e) { /* ignore */ } });
@@ -47,7 +49,13 @@ function makeEnv(cloudRaw) {
       }
     },
     rpc: async (name, payload) => {
-      if (name === 'get_ledger') return { data: JSON.parse(JSON.stringify(cloudRaw)), error: null };
+      if (name === 'get_ledger') {
+        if (holdNext) {
+          holdNext = false;
+          await new Promise((r) => { holdResolve = r; });
+        }
+        return { data: JSON.parse(JSON.stringify(cloudRaw)), error: null };
+      }
       if (name === 'sync_ledger') {
         pushed.push(JSON.parse(JSON.stringify(payload)));
         const syncedAt = new Date(serverTime).toISOString();
@@ -85,7 +93,9 @@ function makeEnv(cloudRaw) {
     sandbox, client, pushed, signInCalls, authCbs, winHandlers, docHandlers, cloudRaw,
     fireAuth: (event, session) => emit(event, session),
     fixedSession: () => fixedSession(sandbox.SMCloudConfig.account),
-    setServerTime: (t) => { serverTime = t; }
+    setServerTime: (t) => { serverTime = t; },
+    holdNextPull: () => { holdNext = true; holdResolve = null; },
+    releasePull: () => { if (holdResolve) { const r = holdResolve; holdResolve = null; r(); } }
   };
 }
 
@@ -227,6 +237,75 @@ function localState(env, shopName, updatedAt) {
     env.fireAuth('TOKEN_REFRESHED', env.fixedSession());
     await sleep(100);
     assert.strictEqual(state.shopName, '本机新改');
+  });
+
+  await test('切到测试账号（暂停云端）：本机改动不上传、状态提示只存本机，手动同步被拒绝', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '家庭超市', '2026-12-01T00:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(600);
+    const before = env.pushed.length;
+    assert.ok(before >= 1, '家庭账号正常时会上传');
+
+    env.sandbox.SMCloud.suspend();
+    assert.ok(env.sandbox.SMCloud.isSuspended());
+    assert.ok(/测试账号/.test(env.sandbox.SMCloud.statusText()));
+    assert.strictEqual(env.sandbox.SMCloud.statusClass(), 'warn');
+
+    // 测试账号里随便改 + 标记改动 + 页面隐藏触发 flush，都不能发到云端
+    state = localState(env, '测试超市', new Date().toISOString());
+    env.sandbox.SMCloud.markDirty();
+    env.winHandlers.pagehide();
+    await sleep(1800);
+    assert.strictEqual(env.pushed.length, before, '测试账号的改动不能写入云端');
+
+    let rejected = false;
+    try { await env.sandbox.SMCloud.syncNow(); } catch (e) { rejected = true; }
+    assert.ok(rejected, '测试账号手动同步应被拒绝');
+    assert.ok(/测试账号/.test(env.sandbox.SMCloud.statusText()));
+  });
+
+  await test('切回家庭账号（恢复云端）：不重新登录，重新拉取并把家庭账本同步上去', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '家庭超市', '2026-12-01T00:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(600);
+    const pushedBefore = env.pushed.length;
+    const signInsBefore = env.signInCalls.length;
+
+    env.sandbox.SMCloud.suspend();
+    state = localState(env, '测试超市', new Date().toISOString());
+    env.sandbox.SMCloud.markDirty();
+    await sleep(100);
+
+    // 模拟 App 切回家庭账本后恢复同步
+    state = localState(env, '家庭超市', new Date().toISOString());
+    env.sandbox.SMCloud.resume();
+    await sleep(700);
+
+    assert.strictEqual(env.signInCalls.length, signInsBefore, '已登录状态直接复用，不重新登录');
+    assert.ok(env.pushed.length > pushedBefore, '恢复后应把家庭账本重新上传');
+    assert.strictEqual(env.pushed[env.pushed.length - 1].p_shop.name, '家庭超市', '上传的是家庭账本，不是测试数据');
+    assert.strictEqual(state.shopName, '家庭超市');
+  });
+
+  await test('测试账号期间，暂停前还在路上的云端结果会被丢弃，不会覆盖测试账本', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    let state = localState(env, '家庭超市', '2026-12-01T00:00:00.000Z');
+    env.sandbox.SMCloud.init({ getState: () => state, setState: (n) => { state = n; }, onStatus: () => {} });
+    env.holdNextPull();
+    env.fireAuth('INITIAL_SESSION', env.fixedSession());
+    await sleep(60);
+
+    env.sandbox.SMCloud.suspend(); // 用户切到测试账号
+    state = localState(env, '测试超市', new Date().toISOString());
+    env.releasePull();             // 旧的云端响应这时才回来
+    await sleep(300);
+
+    assert.strictEqual(state.shopName, '测试超市', '旧结果不能覆盖测试账号');
+    assert.strictEqual(env.pushed.length, 0, '也不应触发上传');
   });
 
   console.log('\n全部 ' + passed + ' 项云端同步测试通过');

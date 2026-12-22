@@ -139,6 +139,19 @@
   var scan = null;          // 货单照片识别状态（只在当前页面内存里，不上传照片）
   var scanPreviewUrl = '';
 
+  // 账号（两本账分开保存在 localStorage，互不影响）
+  var ACCOUNT_KEY = 'family-supermarket-book-account-v1';
+  var FAMILY_STORAGE_KEY = 'family-supermarket-book-v1';
+  var TEST_STORAGE_KEY = 'family-supermarket-book-test-v1';
+  var currentAccount = 'family'; // 'family' 家庭账号（同步云端） | 'test' 测试账号（只存本机，不同步）
+
+  function readAccountPref() {
+    try { return localStorage.getItem(ACCOUNT_KEY) === 'test' ? 'test' : 'family'; } catch (e) { return 'family'; }
+  }
+  function saveAccountPref(name) {
+    try { localStorage.setItem(ACCOUNT_KEY, name); } catch (e) {}
+  }
+
   var ui = {
     incomeMonth: S.monthOf(getToday()),
     trendRange: '14',
@@ -440,6 +453,63 @@
 
   function showDemoBanner() { var el = $('#demoBanner'); if (el) el.hidden = false; }
   function hideDemoBanner() { var el = $('#demoBanner'); if (el) el.hidden = true; }
+  function showTestBanner() { var el = $('#testBanner'); if (el) el.hidden = false; }
+  function hideTestBanner() { var el = $('#testBanner'); if (el) el.hidden = true; }
+
+  /** 一键切换账号：家庭账号（同步云端） ↔ 测试账号（只存本机，不同步云端） */
+  function switchAccount(name) {
+    if (name !== 'test' && name !== 'family') return;
+    if (name === currentAccount) {
+      toast(name === 'test' ? '现在就在测试账号' : '现在就在家庭账号');
+      return;
+    }
+    closeSheet(true);
+    currentAccount = name;
+    saveAccountPref(name);
+    isDemo = false;
+    hideDemoBanner();
+    S.setStorageKey(name === 'test' ? TEST_STORAGE_KEY : FAMILY_STORAGE_KEY);
+
+    if (name === 'test') {
+      // 先暂停云端同步，再切换账本，保证测试数据不会传到云端
+      if (window.SMCloud && typeof SMCloud.suspend === 'function') SMCloud.suspend();
+      var savedT = S.loadState();
+      if (!savedT || !savedT.onboarded) {
+        savedT = S.emptyState(nowIso());
+        savedT.onboarded = true;
+        savedT.shopName = '测试超市';
+        S.saveState(savedT);
+      }
+      realState = savedT;
+      state = savedT;
+      undoSnapshot = null;
+      hideWelcome();
+      showTestBanner();
+      resetUiAfterDataChange();
+      renderPage();
+      window.scrollTo(0, 0);
+      toast('已切到测试账号：数据只保存在本机，不会同步到云端', { duration: 4500 });
+    } else {
+      hideTestBanner();
+      var saved = S.loadState();
+      if (saved && saved.onboarded) {
+        realState = saved;
+        state = saved;
+        hideWelcome();
+        resetUiAfterDataChange();
+        renderPage();
+      } else {
+        realState = saved || null;
+        state = saved || S.emptyState(nowIso());
+        resetUiAfterDataChange();
+        renderPage();
+        showWelcome();
+      }
+      undoSnapshot = null;
+      if (window.SMCloud && typeof SMCloud.resume === 'function') SMCloud.resume();
+      toast('已切回家庭账号，正在同步云端…', { duration: 3500 });
+    }
+  }
 
   function startReal() {
     if (!realState) realState = S.emptyState(nowIso());
@@ -2049,9 +2119,28 @@
       '</form>' +
     '</section>';
 
+    var isTestAcct = currentAccount === 'test';
+    var accountCard = '<section class="card">' +
+      '<div class="card-head"><div><h3 class="card-title">账号切换</h3><p class="card-desc">平时用家庭账号；要测试新功能时，一键切到测试账号，两边账本互不影响</p></div></div>' +
+      '<div class="backup-status ' + (isTestAcct ? 'warn' : 'ok') + '">' + icon(isTestAcct ? 'edit' : 'shield') + '<span id="accountStatus">' + (isTestAcct ? '当前：测试账号 · 数据只保存在本机，不同步云端' : '当前：家庭账号（正式） · 自动保存并同步云端') + '</span></div>' +
+      '<div class="backup-grid">' +
+        '<button type="button" class="backup-btn acct-btn' + (!isTestAcct ? ' is-current' : '') + '" data-action="switch-account" data-account="family">' +
+          '<span class="backup-btn-ico">' + icon('shop') + '</span><span class="backup-btn-text"><b>家庭账号' + (!isTestAcct ? ' · 使用中' : '') + '</b><small>正式账本，自动同步云端</small></span></button>' +
+        '<button type="button" class="backup-btn acct-btn' + (isTestAcct ? ' is-current' : '') + '" data-action="switch-account" data-account="test">' +
+          '<span class="backup-btn-ico gold">' + icon('edit') + '</span><span class="backup-btn-text"><b>测试账号' + (isTestAcct ? ' · 使用中' : '') + '</b><small>只存本机，随便试不会传到云端</small></span></button>' +
+      '</div>' +
+      '<p class="field-hint">两个账号的账本分开保存。切到测试账号后可以放心记、删、改，云端账本不会被改动；点顶部蓝色提示条的「切回家庭账号」或这里一下就能切回来。</p>' +
+    '</section>';
+
     var cloud = window.SMCloud;
     var cloudCard = '';
-    if (cloud && cloud.isConfigured()) {
+    if (isTestAcct) {
+      cloudCard = '<section class="card">' +
+        '<div class="card-head"><div><h3 class="card-title">云端自动备份</h3><p class="card-desc">测试账号不会连接云端，测试数据只保存在这台设备上</p></div></div>' +
+        '<div class="backup-status warn">' + icon('shield') + '<span id="cloudStatus">' + esc(cloud && cloud.isConfigured() ? cloud.statusText() : '测试账号：不同步云端，只保存在本机') + '</span></div>' +
+        '<p class="field-hint">切回家庭账号后，会自动恢复与云端的同步。</p>' +
+      '</section>';
+    } else if (cloud && cloud.isConfigured()) {
       var logged = !!cloud.getUser();
       cloudCard = '<section class="card">' +
         '<div class="card-head"><div><h3 class="card-title">云端自动备份</h3><p class="card-desc">打开网页就自动连上云端，手机、电脑看到的是同一本账</p></div></div>' +
@@ -2082,7 +2171,10 @@
         '<button type="button" class="backup-btn" data-action="csv-daily"><span class="backup-btn-ico gold">' + icon('table') + '</span><span class="backup-btn-text"><b>导出收入表格</b><small>Excel 可打开</small></span></button>' +
         '<button type="button" class="backup-btn" data-action="csv-purchases"><span class="backup-btn-ico blue">' + icon('table') + '</span><span class="backup-btn-text"><b>导出进货表格</b><small>Excel 可打开</small></span></button>' +
       '</div>' +
-      '<p class="backup-note"><b>为什么要导出？</b> 账本会自动保存，并在连上云端后同步到家庭账号（手机、电脑打开都是同一本账）。建议仍然隔一段时间点“导出备份”存一份文件：换手机、清理浏览器前多一层保险，到新设备打开本网页点“导入备份”就能恢复。</p>' +
+      '<p class="backup-note">' + (isTestAcct
+        ? '<b>注意：</b> 测试账号的账本只保存在这台设备的浏览器里，不会同步到云端；清理浏览器或换设备前如需保留，请先点“导出备份”。'
+        : '<b>为什么要导出？</b> 账本会自动保存，并在连上云端后同步到家庭账号（手机、电脑打开都是同一本账）。建议仍然隔一段时间点“导出备份”存一份文件：换手机、清理浏览器前多一层保险，到新设备打开本网页点“导入备份”就能恢复。') +
+      '</p>' +
     '</section>';
 
     var helpCard = '<section class="card">' +
@@ -2105,12 +2197,12 @@
     '</section>';
 
     return '<div class="page">' +
-      '<div class="page-head"><div><h1 class="page-title">更多设置</h1><p class="page-sub">店名、备份和使用帮助都在这里</p></div></div>' +
+      '<div class="page-head"><div><h1 class="page-title">更多设置</h1><p class="page-sub">' + (isTestAcct ? '当前：测试账号（只存本机，不同步云端）' : '店名、备份和使用帮助都在这里') + '</p></div></div>' +
       '<div class="more-grid">' +
-        '<div class="more-col">' + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
+        '<div class="more-col">' + accountCard + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · 自动保存并云端同步 · 不用联网也能记 · v1.2' +
+      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.3' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';
@@ -2812,6 +2904,7 @@
   }
 
   function handleCloudSync() {
+    if (currentAccount === 'test') { toast('测试账号不同步云端，数据只保存在本机'); return; }
     var cloud = window.SMCloud;
     if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
     if (!cloud.getUser()) {
@@ -2831,6 +2924,7 @@
   }
 
   function handleCloudReconnect() {
+    if (currentAccount === 'test') { toast('测试账号不同步云端，数据只保存在本机'); return; }
     var cloud = window.SMCloud;
     if (!cloud || !cloud.isConfigured()) { toast('云端组件未加载', { type: 'error' }); return; }
     toast('正在连接云端…');
@@ -2912,6 +3006,7 @@
       }
       case 'go-customers': navigate('customers'); break;
       case 'go-suppliers': navigate('suppliers'); break;
+      case 'switch-account': switchAccount(el.getAttribute('data-account')); break;
       case 'add-customer': openCustomerSheet(); break;
       case 'add-supplier': openSupplierSheet(); break;
       case 'add-purchase': openPurchaseSheet(); break;
@@ -3006,7 +3101,7 @@
       state.shopName = name;
       persistAndRender();
       // 店名改完立刻同步，不等 1.5 秒防抖，避免刚改完就退出导致云端还是旧名字
-      if (window.SMCloud && SMCloud.isConfigured() && typeof SMCloud.syncNow === 'function' && SMCloud.getUser && SMCloud.getUser()) {
+      if (currentAccount === 'family' && window.SMCloud && SMCloud.isConfigured() && typeof SMCloud.syncNow === 'function' && SMCloud.getUser && SMCloud.getUser()) {
         SMCloud.syncNow().catch(function () {});
       }
       toast('店名已改成“' + name + '”', { actions: [{ label: '撤销', fn: undoLast }] });
@@ -3074,10 +3169,27 @@
       });
     }
 
+    currentAccount = readAccountPref();
+    S.setStorageKey(currentAccount === 'test' ? TEST_STORAGE_KEY : FAMILY_STORAGE_KEY);
     var saved = S.loadState();
+    if (currentAccount === 'test') showTestBanner(); else hideTestBanner();
     if (saved && saved.onboarded) {
       realState = saved;
       state = saved;
+      isDemo = false;
+      hideWelcome();
+      hideDemoBanner();
+      route = currentRoute();
+      if (!location.hash) { try { history.replaceState(null, '', '#/home'); } catch (e) {} }
+      renderPage();
+    } else if (currentAccount === 'test') {
+      // 测试账号第一次使用：直接进入空白的“测试超市”，不用看欢迎页
+      var testInit = S.emptyState(nowIso());
+      testInit.onboarded = true;
+      testInit.shopName = '测试超市';
+      S.saveState(testInit);
+      realState = testInit;
+      state = testInit;
       isDemo = false;
       hideWelcome();
       hideDemoBanner();
@@ -3099,6 +3211,7 @@
           return isDemo ? (realState || S.emptyState(nowIso())) : state;
         },
         setState: function (next) {
+          if (currentAccount !== 'family') return; // 测试账号不同步云端，忽略云端回调
           realState = next;
           S.saveState(realState);
           // 正在看示例账本时只更新本机账本，不打断预览；退出示例后自然看到云端内容
@@ -3111,6 +3224,8 @@
         },
         onStatus: onCloudStatus
       });
+      // 上次停在测试账号：启动时就暂停云端同步，保证测试数据不会上传
+      if (currentAccount === 'test' && typeof SMCloud.suspend === 'function') SMCloud.suspend();
     }
   }
 

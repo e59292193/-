@@ -23,6 +23,7 @@
       hasFixedAccount: function () { return false; },
       getAccountEmail: function () { return ''; },
       init: noop, markDirty: noop, syncNow: noop, autoSignIn: function () { return Promise.resolve(false); },
+      suspend: noop, resume: noop, isSuspended: function () { return false; },
       getStatus: function () { return { state: 'local', message: reason || '未配置云端' }; },
       statusText: function () { return reason || '未配置云端'; },
       statusClass: function () { return 'warn'; },
@@ -68,6 +69,8 @@
     queued: false,
     pollTimer: null,
     signingIn: false,
+    enabled: true,         // 测试账号时 suspend() 置为 false，不再读写云端
+    epoch: 0,              // 每次暂停/恢复加一，用来丢弃切换前还在路上的请求结果
     autoFail: 0,
     autoTimer: null,
     pullTimer: null,
@@ -178,15 +181,18 @@
   }
 
   function pushOnce() {
-    if (!ctx.user || !ctx.getState) return Promise.resolve();
+    if (!ctx.enabled || !ctx.user || !ctx.getState) return Promise.resolve();
+    var epoch = ctx.epoch;
     var data = ctx.getState();
     setStatus('syncing', '正在同步到云端…');
     return client.rpc('sync_ledger', payloadFrom(data)).then(function (res) {
+      if (!ctx.enabled || epoch !== ctx.epoch) return;
       if (res.error) throw new Error(friendlyError(res.error));
       ctx.lastSyncedAt = (res.data && res.data.syncedAt) || '';
       ctx.dirty = false;
       setStatus('synced', '已连接云端 · 账本会自动保存（' + shortTime(ctx.lastSyncedAt) + ' 已同步）');
     }).catch(function (err) {
+      if (!ctx.enabled || epoch !== ctx.epoch) return;
       ctx.dirty = true;
       setStatus('error', friendlyError(err, '同步失败，稍后会自动重试'));
       // 失败后自动重试，避免一次断网就再也传不上去
@@ -203,7 +209,7 @@
   }
 
   function flush() {
-    if (!ctx.user) return Promise.resolve();
+    if (!ctx.enabled || !ctx.user) return Promise.resolve();
     if (ctx.running) { ctx.queued = true; return Promise.resolve(); }
     ctx.running = true;
     clearTimeout(ctx.timer);
@@ -221,7 +227,7 @@
 
   /** 本机账本有改动时调用（内部防抖 1.5 秒，避免连续输入产生大量请求） */
   function markDirty() {
-    if (!ctx.user) return;
+    if (!ctx.enabled || !ctx.user) return;
     ctx.dirty = true;
     setStatus('pending', '有改动，稍后自动同步');
     clearTimeout(ctx.timer);
@@ -229,7 +235,7 @@
   }
 
   function adoptCloud(raw, isFirst) {
-    if (!ctx.getState || !ctx.setState) return;
+    if (!ctx.enabled || !ctx.getState || !ctx.setState) return;
     var cloud = stateFromCloud(raw);
     var next = isFirst ? mergeFirstPull(ctx.getState(), cloud) : cloud;
     ctx.setState(next);
@@ -243,31 +249,42 @@
   }
 
   function onSignedIn(session) {
+    if (!ctx.enabled) return;
     var u = session && session.user ? session.user : null;
     if (!u) return;
     var sameUser = ctx.user && ctx.user.id === u.id;
     ctx.user = u;
     if (sameUser && (ctx.firstPullDone || ctx.pulling)) return; // 已拉取或正在拉取，不重复覆盖本机
     ctx.pulling = true;
+    var epoch = ctx.epoch;
     clearTimeout(ctx.pullTimer);
     setStatus('syncing', ctx.firstPullDone ? '正在读取云端账本…' : '正在打开云端账本…');
     pull().then(function (raw) {
+      if (!ctx.enabled || epoch !== ctx.epoch) return;
       ctx.pulling = false;
       ctx.autoFail = 0;
       adoptCloud(raw, !ctx.firstPullDone);
       if (!ctx.lastSyncedAt) setStatus('synced', '已连接云端 · 账本会自动保存');
     }).catch(function (err) {
+      if (!ctx.enabled || epoch !== ctx.epoch) return;
       ctx.pulling = false;
-      setStatus('error', friendlyError(err, '读取云端账本失败，稍后自动重试'));
+      var msg = friendlyError(err, '读取云端账本失败，稍后自动重试');
+      setStatus('error', msg);
+      if (/登录已过期|重新登录|请先登录/.test(msg)) {
+        // 会话失效：退出旧会话后自动用固定账号重新登录
+        client.auth.signOut().then(function () { autoSignIn(); }, function () { autoSignIn(); });
+        return;
+      }
       clearTimeout(ctx.pullTimer);
       ctx.pullTimer = setTimeout(function () {
-        if (ctx.user && !ctx.pulling) onSignedIn({ user: ctx.user });
+        if (ctx.enabled && ctx.user && !ctx.pulling) onSignedIn({ user: ctx.user });
       }, 8000);
     });
     if (!ctx.pollTimer) {
       ctx.pollTimer = setInterval(function () {
-        if (!ctx.user || ctx.dirty || ctx.running) return;
+        if (!ctx.enabled || !ctx.user || ctx.dirty || ctx.running) return;
         pull().then(function (raw) {
+          if (!ctx.enabled) return;
           var updated = (raw && raw.shop && raw.shop.updatedAt) || '';
           if (!ctx.lastSyncedAt || !updated) return;
           if (updated > ctx.lastSyncedAt && updated !== ctx.lastCloudUpdate) {
@@ -292,23 +309,25 @@
   }
 
   function scheduleAutoSignIn() {
-    if (!hasFixedAccount || ctx.user) return;
+    if (!ctx.enabled || !hasFixedAccount || ctx.user) return;
     clearTimeout(ctx.autoTimer);
     var delay = Math.min(30000, 3000 * Math.pow(2, Math.max(0, ctx.autoFail - 1)));
     ctx.autoTimer = setTimeout(function () {
-      if (!ctx.user && !ctx.signingIn) autoSignIn();
+      if (ctx.enabled && !ctx.user && !ctx.signingIn) autoSignIn();
     }, delay);
   }
 
   /** 用配置里的家庭固定账号静默登录；成功后会触发 onSignedIn 拉取账本 */
   function autoSignIn() {
-    if (!hasFixedAccount) return Promise.resolve(false);
+    if (!ctx.enabled || !hasFixedAccount) return Promise.resolve(false);
     if (ctx.signingIn) return Promise.resolve(false);
     ctx.signingIn = true;
+    var epoch = ctx.epoch;
     clearTimeout(ctx.autoTimer);
     if (!ctx.user) setStatus('syncing', '正在连接云端…');
     return client.auth.signInWithPassword({ email: cfg.account, password: cfg.password })
       .then(function (res) {
+        if (epoch !== ctx.epoch) return false;
         ctx.signingIn = false;
         if (res && res.error) throw res.error;
         ctx.autoFail = 0;
@@ -317,6 +336,7 @@
         return true;
       })
       .catch(function () {
+        if (epoch !== ctx.epoch) return false;
         ctx.signingIn = false;
         ctx.autoFail += 1;
         if (!ctx.user) setStatus('error', '暂时连不上云端，账本已保存在本机，联网后会自动重试');
@@ -326,6 +346,7 @@
   }
 
   function handleAuthEvent(event, session) {
+    if (!ctx.enabled) return; // 测试账号：暂停一切云端会话处理
     if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
       var u = session && session.user ? session.user : null;
       if (!u) {
@@ -365,17 +386,17 @@
         ctx.unloadBound = true;
         if (global.addEventListener) {
           global.addEventListener('pagehide', function () {
-            if (ctx.user && ctx.dirty) flush();
+            if (ctx.enabled && ctx.user && ctx.dirty) flush();
           });
           global.addEventListener('online', function () {
-            if (hasFixedAccount && !ctx.user && !ctx.signingIn) autoSignIn();
+            if (ctx.enabled && hasFixedAccount && !ctx.user && !ctx.signingIn) autoSignIn();
           });
         }
         if (typeof document !== 'undefined' && document.addEventListener) {
           document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'hidden') {
-              if (ctx.user && ctx.dirty) flush();
-            } else if (hasFixedAccount && !ctx.user && !ctx.signingIn) {
+              if (ctx.enabled && ctx.user && ctx.dirty) flush();
+            } else if (ctx.enabled && hasFixedAccount && !ctx.user && !ctx.signingIn) {
               autoSignIn();
             }
           });
@@ -388,6 +409,7 @@
     getLastSyncedAt: function () { return ctx.lastSyncedAt; },
 
     statusText: function () {
+      if (!ctx.enabled) return '测试账号：不同步云端，只保存在本机';
       var s = ctx.status;
       if (s.state === 'synced') return s.message;
       if (s.state === 'syncing') return s.message;
@@ -398,8 +420,42 @@
     },
 
     statusClass: function () {
+      if (!ctx.enabled) return 'warn';
       return ctx.status.state === 'error' ? 'warn' : (ctx.status.state === 'local' ? 'warn' : 'ok');
     },
+
+    /** 暂停云端同步（切到测试账号时调用）：停止定时器、忽略在途请求，不再读写云端 */
+    suspend: function () {
+      ctx.enabled = false;
+      ctx.epoch += 1;
+      ctx.dirty = false;
+      ctx.queued = false;
+      ctx.pulling = false;
+      ctx.signingIn = false;
+      clearTimeout(ctx.timer);
+      clearTimeout(ctx.autoTimer);
+      clearTimeout(ctx.pullTimer);
+      setStatus('local', '测试账号：不同步云端，只保存在本机');
+    },
+
+    /** 恢复云端同步（切回家庭账号时调用）：重新拉取并合并家庭账本 */
+    resume: function () {
+      if (ctx.enabled) return;
+      ctx.enabled = true;
+      ctx.epoch += 1;
+      ctx.firstPullDone = false;
+      ctx.lastSyncedAt = '';
+      ctx.lastCloudUpdate = '';
+      ctx.dirty = false;
+      ctx.queued = false;
+      ctx.pulling = false;
+      ctx.autoFail = 0;
+      setStatus('syncing', '正在连接云端…');
+      if (ctx.user) onSignedIn({ user: ctx.user });
+      else autoSignIn();
+    },
+
+    isSuspended: function () { return !ctx.enabled; },
 
     markDirty: markDirty,
 
@@ -411,6 +467,7 @@
     },
 
     syncNow: function () {
+      if (!ctx.enabled) return Promise.reject(new Error('测试账号不同步云端'));
       if (!ctx.user) return Promise.reject(new Error('还没连上云端'));
       ctx.dirty = true;
       return flush();

@@ -330,4 +330,27 @@ test('示例数据不变量与规模', () => {
   console.log('    示例规模：送货 ' + s.deliveries.length + ' 笔，日收入 ' + Object.keys(s.daily).length + ' 天，本月合计 ' + S.fmtMoney(st.total) + '，欠款 ' + S.fmtMoney(debt.total) + '（' + debt.customers + ' 位客户），近 6 月：' + months.map(m => S.fmtCompact(m.total)).join(' / '));
 });
 
+test('账号切换：家庭账号与测试账号的账本分开存储，互不影响', () => {
+  const mem = {};
+  const fake = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+    removeItem: (k) => { delete mem[k]; }
+  };
+  const family = S.emptyState('2026-12-01T00:00:00.000Z');
+  family.onboarded = true; family.shopName = '家庭超市';
+  const test = S.emptyState('2026-12-01T00:00:00.000Z');
+  test.onboarded = true; test.shopName = '测试超市';
+
+  S.setStorageKey(S.DEFAULT_STORAGE_KEY);
+  assert.strictEqual(S.saveState(family, fake), true);
+  S.setStorageKey('family-supermarket-book-test-v1');
+  assert.strictEqual(S.loadState(fake), null, '测试账号第一次用还没有数据');
+  assert.strictEqual(S.saveState(test, fake), true);
+  assert.strictEqual(S.loadState(fake).shopName, '测试超市');
+  S.setStorageKey(S.DEFAULT_STORAGE_KEY);
+  assert.strictEqual(S.loadState(fake).shopName, '家庭超市', '切回家庭账号，原来的账本不变');
+  assert.strictEqual(Object.keys(mem).length, 2, '两份账本各存各的键');
+});
+
 console.log('\n全部 ' + passed + ' 项测试通过');

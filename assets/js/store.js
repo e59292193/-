@@ -6,7 +6,8 @@
 (function (global) {
   'use strict';
 
-  var STORAGE_KEY = 'family-supermarket-book-v1';
+  var DEFAULT_STORAGE_KEY = 'family-supermarket-book-v1';
+  var STORAGE_KEY = DEFAULT_STORAGE_KEY;
   var APP_ID = 'family-supermarket-book';
   var DATA_VERSION = 1;
 
@@ -375,6 +376,13 @@
       return false;
     }
   }
+
+  /** 切换当前使用的账本存储键（家庭账号 / 测试账号的账本分开存放，互不影响） */
+  function setStorageKey(key) {
+    STORAGE_KEY = (typeof key === 'string' && key) ? key : DEFAULT_STORAGE_KEY;
+  }
+
+  function getStorageKey() { return STORAGE_KEY; }
 
   /* ============================================================
    * 四、统计口径
@@ -1180,7 +1188,8 @@
    * ============================================================ */
 
   var api = {
-    STORAGE_KEY: STORAGE_KEY,
+    STORAGE_KEY: STORAGE_KEY, DEFAULT_STORAGE_KEY: DEFAULT_STORAGE_KEY,
+    setStorageKey: setStorageKey, getStorageKey: getStorageKey,
     APP_ID: APP_ID,
     DATA_VERSION: DATA_VERSION,
     // 日期
