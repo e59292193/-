@@ -83,7 +83,7 @@ function buildPrompt(today: string, suppliers: string[]) {
   if (suppliers.length) {
     supplierHint = `\n已建档的供应商名字（如果货单上的供应商对应其中一家，请直接用列表里的写法；对不上则按货单原文）：${suppliers.join('、')}`;
   }
-  return `请识别这张供应商货单/送货单照片，提取以下 JSON（所有字段都必须有）：
+  return `请识别这张供应商货单照片（可能是进货单、送货单、销售单、出库单、配送单或收据），提取以下 JSON（所有字段都必须有）：
 {"supplier":"供应商/送货单位名称（公司/商行/店名，去掉“送货单”等单据标题；看不清填空字符串）","date":"进货/送货日期 YYYY-MM-DD（看不清用今天 ${today}）","amount":货单总金额数字（元，看不清填 0）,"paid":true 或 false（只有货单明确写了已付款/已付/结清/收讫才为 true，否则 false）,"note":"备注（选填，如单号、制单人等，最多 30 字；没有就空字符串）","items":[{"name":"货品名称","qty":数量数字,"unit":"单位如袋/箱/桶/斤，没有就空字符串","price":单价数字（每单位价格；货单只有金额没有单价时用 金额÷数量 计算）}]}
 要求：
 - items 按货单上的货品逐行全部列出，不要漏行、不要合并；名称保持货单原文；
@@ -152,7 +152,7 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         model: 'deepseek-flash',
         messages: [
-          { role: 'system', content: '你是我家超市账本的进货货单识别助手。只根据图片里能看到的内容提取，不要猜测或编造。只输出一个 JSON 对象，不要输出 markdown 或其他文字。' },
+          { role: 'system', content: '你是我家超市账本的进货单识别助手，识别供应商的进货单、送货单、销售单、出库单、配送单、收据等货单。只根据图片里能看到的内容提取，不要猜测或编造。只输出一个 JSON 对象，不要输出 markdown 或其他文字。' },
           { role: 'user', content: [
             { type: 'text', text: buildPrompt(today, suppliers) },
             { type: 'image_url', image_url: { url: image } },

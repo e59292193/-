@@ -139,6 +139,7 @@
   var scan = null;          // 货单照片识别状态（只在当前页面内存里，不上传照片）
   var scanPreviewUrl = '';
   var scanSeq = 0;          // 每次重新选照片都换新编号，旧的识别结果/超时回调自动作废
+  var pendingScanEditId = ''; // 从“修改进货记录”里点拍照时记住正在改哪一笔，识别后填回同一笔
 
   // 账号（两本账分开保存在 localStorage，互不影响）
   var ACCOUNT_KEY = 'family-supermarket-book-account-v1';
@@ -1526,7 +1527,7 @@
       tools = '<div class="list-tools">' +
         '<input type="search" class="input" data-supplier-search placeholder="搜供应商或备注" value="' + esc(ui.supplierKeyword || '') + '" aria-label="搜索进货记录">' +
         '<button type="button" class="btn btn-ghost" data-action="supplier-search-clear"' + (ui.supplierKeyword ? '' : ' hidden') + '>清空</button>' +
-        '<button type="button" class="btn btn-ghost" data-action="scan-purchase">' + icon('file') + '拍货单识别</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="scan-purchase">' + icon('file') + '拍进货单识别</button>' +
         '<button type="button" class="btn btn-primary" data-action="add-purchase">' + icon('plus') + '记进货</button></div>' +
         '<div class="seg small-seg" role="group" aria-label="筛选付款状态">' +
           '<button type="button" data-action="supplier-status" data-status="all"' + (ui.supplierStatus === 'all' ? ' class="on"' : '') + '>全部</button>' +
@@ -1766,23 +1767,23 @@
   function openPurchaseSheet(id, presetSupplier, prefill) {
     var t = getToday();
     var editing = id ? findPurchase(id) : null;
-    var pre = (!editing && prefill) ? prefill : null;
+    var pre = prefill || null;
     var names = S.supplierProfiles(state, t).map(function (s) { return s.name; });
-    var wasPaid = editing ? editing.paid : (pre ? !!pre.paid : false);
-    var initPayDate = editing && editing.paid && editing.payDate ? editing.payDate : ((pre && pre.payDate && S.isValidYMD(pre.payDate)) ? pre.payDate : t);
-    var initSupplier = editing ? editing.supplier : (pre && pre.supplier ? pre.supplier : (presetSupplier || ''));
-    var initAmount = editing ? S.fmtInput(editing.amount) : ((pre && pre.amount > 0) ? S.fmtInput(pre.amount) : '');
-    var initDate = editing ? editing.date : ((pre && pre.date && S.isValidYMD(pre.date)) ? pre.date : t);
-    var initNote = editing
-      ? editing.note
-      : ((pre && pre.note && (pre.keepNote || !(pre.items && pre.items.length))) ? String(pre.note).slice(0, 60) : '');
-    var initItems = editing ? (editing.items || []) : ((pre && Array.isArray(pre.items)) ? pre.items : []);
+    var wasPaid = pre ? !!pre.paid : (editing ? editing.paid : false);
+    var prePayDate = pre && pre.paid && pre.payDate && S.isValidYMD(pre.payDate) ? pre.payDate : t;
+    var initPayDate = pre ? prePayDate : (editing && editing.paid && editing.payDate ? editing.payDate : t);
+    var initSupplier = (pre && pre.supplier) ? pre.supplier : (editing ? editing.supplier : (presetSupplier || ''));
+    var initAmount = (pre && pre.amount > 0) ? S.fmtInput(pre.amount) : (editing ? S.fmtInput(editing.amount) : '');
+    var initDate = (pre && pre.date && S.isValidYMD(pre.date)) ? pre.date : (editing ? editing.date : t);
+    var preNote = pre && pre.note && (pre.keepNote || !(pre.items && pre.items.length)) ? String(pre.note).slice(0, 60) : '';
+    var initNote = pre ? (preNote || (editing ? editing.note : '')) : (editing ? editing.note : '');
+    var initItems = (pre && Array.isArray(pre.items) && pre.items.length) ? pre.items : (editing ? (editing.items || []) : []);
     var rowsHTML = initItems.length ? initItems.map(function (it) { return purchaseItemRowHTML(it); }).join('') : purchaseItemRowHTML({});
     var body = '<form id="purchaseForm" novalidate autocomplete="off">' +
       (pre ? '<div class="scan-filled-tip">' + icon('spark') + '<span>这些信息是从货单照片里认出来的，请对照货单核对一下，没问题再点保存。</span></div>' : '') +
       '<div class="pur-scan-row">' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-purchase-from-form">' + icon('file') + ' 拍货单照片，自动填</button>' +
-        '<span class="field-hint">拍下供应商的货单，自动认出供应商、货品、数量、单价和金额</span>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="scan-purchase-from-form" data-purchase-id="' + esc(editing ? editing.id : '') + '">' + icon('file') + ' 拍进货单照片，自动填</button>' +
+        '<span class="field-hint">拍下供应商的进货单或送货单，自动认出供应商、货品、数量、单价和金额' + (editing ? '，核对后覆盖保存到这一笔' : '') + '</span>' +
       '</div>' +
       '<div class="field"><div class="field-label"><span>哪家供应商</span>' + (names.length ? '<small>点名字可直接填</small>' : '') + '</div>' +
         '<input type="text" class="input" id="purSupplier" maxlength="20" autocomplete="off" placeholder="供应商名字" value="' + esc(initSupplier) + '" data-autofocus list="supplierDatalist">' +
@@ -2027,7 +2028,7 @@
     scanSeq += 1;
     scan = {
       file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: scanSeq,
-      engine: '', passes: 0, aiError: '',
+      engine: '', passes: 0, aiError: '', editingId: pendingScanEditId || '',
       privacy: cloudScan
         ? '照片会通过加密连接发给 DeepSeek 识别，只用于填写这张进货单；识别失败时会自动改用本机识别。'
         : '照片只在这台设备上识别，不会上传到网上。'
@@ -2341,8 +2342,9 @@
   function applyScanResult() {
     if (!scan || !scan.result) return;
     var r = scan.result;
+    var editId = scan.editingId || '';
     closeSheet(true);
-    openPurchaseSheet(null, '', {
+    openPurchaseSheet(editId || null, '', {
       supplier: r.supplier, amount: r.amount, date: r.date,
       paid: r.paid, payDate: r.payDate, note: r.note, items: r.items || [], scanned: true,
       keepNote: scan.engine === 'cloud'
@@ -2510,7 +2512,7 @@
       opt('delivery', 'blue', 'truck', '记一笔送货', '送出去的货，没给钱就选“未结清”') +
       (debt.total > 0 ? opt('collect', 'green', 'coins', '收一笔欠款', debt.customers + ' 位客户还欠 ' + S.fmtMoney(debt.total)) : '') +
       opt('purchase', 'gold', 'box', '记一笔进货', '进了多少货，没付钱就选“未付款”') +
-      opt('scan', 'gold', 'file', '拍货单识别', '拍下供应商的货单，自动填好进货') +
+      opt('scan', 'gold', 'file', '拍进货单识别', '拍下供应商的货单，自动填好进货') +
       (pay.total > 0 ? opt('pay', 'green', 'box', '付一笔货款', pay.suppliers + ' 家还欠 ' + S.fmtMoney(pay.total)) : '') +
     '</div>';
     openSheet({
@@ -2523,7 +2525,7 @@
             if (type === 'income') openIncomeSheet(t);
             else if (type === 'delivery') openDeliverySheet();
             else if (type === 'purchase') openPurchaseSheet();
-            else if (type === 'scan') openScanPicker();
+            else if (type === 'scan') { pendingScanEditId = ''; openScanPicker(); }
             else if (type === 'pay') {
               ui.supplierTab = 'purchases'; ui.supplierStatus = 'unpaid';
               navigate('suppliers');
@@ -3298,8 +3300,10 @@
       case 'add-customer': openCustomerSheet(); break;
       case 'add-supplier': openSupplierSheet(); break;
       case 'add-purchase': openPurchaseSheet(); break;
-      case 'scan-purchase': openScanPicker(); break;
-      case 'scan-purchase-from-form': closeSheet(true); openScanPicker(); break;
+      case 'scan-purchase': pendingScanEditId = ''; openScanPicker(); break;
+      case 'scan-purchase-from-form':
+        pendingScanEditId = el.getAttribute('data-purchase-id') || '';
+        closeSheet(true); openScanPicker(); break;
       case 'scan-repick': openScanPicker(); break;
       case 'scan-rotate': rotateScan(); break;
       case 'scan-retry': retryScan(); break;
