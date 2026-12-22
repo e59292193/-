@@ -34,6 +34,7 @@ function makeEnv(cloudRaw) {
   const client = {
     auth: {
       onAuthStateChange: (cb) => { authCbs.push(cb); },
+      getSession: async () => ({ data: { session: { access_token: 'fake-token' } }, error: null }),
       signInWithPassword: async (cred) => {
         signInCalls.push(cred);
         if (cred.email === sandbox.SMCloudConfig.account && cred.password === sandbox.SMCloudConfig.password) {
@@ -306,6 +307,46 @@ function localState(env, shopName, updatedAt) {
 
     assert.strictEqual(state.shopName, '测试超市', '旧结果不能覆盖测试账号');
     assert.strictEqual(env.pushed.length, 0, '也不应触发上传');
+  });
+
+  await test('云端 AI 识别：带登录令牌调用识别函数，返回结构化结果', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    const calls = [];
+    env.sandbox.fetch = async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          result: { supplier: '测试供应商', amount: 100, items: [{ name: '大米', qty: 2, unit: '袋', price: 50 }] },
+          model: 'deepseek-flash'
+        })
+      };
+    };
+    const out = await env.sandbox.SMCloud.recognizeReceipt('data:image/jpeg;base64,AAAA', { today: '2026-12-22', suppliers: ['测试供应商'] });
+    assert.strictEqual(out.result.supplier, '测试供应商');
+    assert.strictEqual(out.model, 'deepseek-flash');
+    assert.strictEqual(calls.length, 1);
+    assert.ok(/\/functions\/v1\/vision-receipt$/.test(calls[0].url), '调用应指向识别云函数：' + calls[0].url);
+    assert.strictEqual(calls[0].init.headers.apikey, env.sandbox.SMCloudConfig.key);
+    assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer fake-token');
+    const body = JSON.parse(calls[0].init.body);
+    assert.strictEqual(body.image, 'data:image/jpeg;base64,AAAA');
+    assert.deepStrictEqual(body.suppliers, ['测试供应商']);
+    assert.strictEqual(body.today, '2026-12-22');
+  });
+
+  await test('云端 AI 识别：没有会话时先静默登录拿令牌；服务端报错信息能带回页面', async () => {
+    const env = makeEnv(cloudRawWith('家庭超市', '2026-12-22T08:00:00.000Z'));
+    env.client.auth.getSession = async () => ({ data: { session: null } });
+    env.sandbox.fetch = async () => ({
+      ok: false, status: 402,
+      json: async () => ({ error: 'upstream_balance', message: 'DeepSeek 余额不足，请充值后再试' })
+    });
+    let errMsg = '';
+    try { await env.sandbox.SMCloud.recognizeReceipt('data:image/jpeg;base64,AAAA', {}); }
+    catch (e) { errMsg = e.message; }
+    assert.ok(env.signInCalls.length >= 1, '没有会话时应静默用固定账号登录');
+    assert.ok(/余额不足/.test(errMsg), '应带出服务端提示：' + errMsg);
   });
 
   console.log('\n全部 ' + passed + ' 项云端同步测试通过');

@@ -751,10 +751,53 @@
     });
   }
 
+  /**
+   * 给云端 AI 识别的照片：保留彩色原图（只摆正、缩放到最长边 1600、转 JPEG），
+   * 比灰度/黑白图保留更多颜色、笔迹和表格线信息，AI 更容易认准。
+   * @returns {Promise<{preview: HTMLCanvasElement, dataUrl: string}>}
+   */
+  function prepareCloudImage(file, rotation) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !/^image\//.test(file.type || '')) { reject(new Error('请选择货单照片（jpg / png 图片）')); return; }
+      if (file.size > 25 * 1024 * 1024) { reject(new Error('照片太大了（超过 25MB），请换一张或先用手机相册压缩一下')); return; }
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+          if (!w || !h) throw new Error('bad image');
+          var rot = ((rotation || 0) % 360 + 360) % 360;
+          var scale = Math.min(1, 1600 / Math.max(w, h));
+          var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          var outW = (rot % 180 === 0) ? cw : ch;
+          var outH = (rot % 180 === 0) ? ch : cw;
+          var canvas = makeCanvas(outW, outH);
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, outW, outH);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.translate(outW / 2, outH / 2);
+          ctx.rotate(rot * Math.PI / 180);
+          ctx.drawImage(img, -cw / 2, -ch / 2, cw, ch);
+          URL.revokeObjectURL(url);
+          var dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+          resolve({ preview: canvas, dataUrl: dataUrl });
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(new Error('照片读取失败，请换一张再试'));
+        }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('照片读取失败，请换一张再试')); };
+      img.src = url;
+    });
+  }
+
   var api = {
     parseReceiptText: parseReceiptText,
     normalizeText: normalizeText,
     prepareImage: prepareImage,
+    prepareCloudImage: prepareCloudImage,
     recognizeReceipt: recognizeReceipt,
     resetWorker: resetWorker
   };

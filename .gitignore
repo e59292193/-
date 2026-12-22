@@ -2,3 +2,8 @@ Thumbs.db
 .DS_Store
 node_modules/
 .workbuddy/
+
+# Local API keys / secrets (never commit)
+key.txt
+.env
+.env.*

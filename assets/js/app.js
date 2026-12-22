@@ -152,6 +152,15 @@
     try { localStorage.setItem(ACCOUNT_KEY, name); } catch (e) {}
   }
 
+  // 货单识别方式：'cloud' AI 高精度（DeepSeek，需联网） | 'local' 仅本机识字（照片不上传）
+  var SCAN_MODE_KEY = 'family-supermarket-book-scan-mode-v1';
+  function getScanMode() {
+    try { return localStorage.getItem(SCAN_MODE_KEY) === 'local' ? 'local' : 'cloud'; } catch (e) { return 'cloud'; }
+  }
+  function setScanMode(mode) {
+    try { localStorage.setItem(SCAN_MODE_KEY, mode === 'local' ? 'local' : 'cloud'); } catch (e) {}
+  }
+
   var ui = {
     incomeMonth: S.monthOf(getToday()),
     trendRange: '14',
@@ -1763,7 +1772,9 @@
     var initSupplier = editing ? editing.supplier : (pre && pre.supplier ? pre.supplier : (presetSupplier || ''));
     var initAmount = editing ? S.fmtInput(editing.amount) : ((pre && pre.amount > 0) ? S.fmtInput(pre.amount) : '');
     var initDate = editing ? editing.date : ((pre && pre.date && S.isValidYMD(pre.date)) ? pre.date : t);
-    var initNote = editing ? editing.note : ((pre && pre.note && !(pre.items && pre.items.length)) ? String(pre.note).slice(0, 60) : '');
+    var initNote = editing
+      ? editing.note
+      : ((pre && pre.note && (pre.keepNote || !(pre.items && pre.items.length))) ? String(pre.note).slice(0, 60) : '');
     var initItems = editing ? (editing.items || []) : ((pre && Array.isArray(pre.items)) ? pre.items : []);
     var rowsHTML = initItems.length ? initItems.map(function (it) { return purchaseItemRowHTML(it); }).join('') : purchaseItemRowHTML({});
     var body = '<form id="purchaseForm" novalidate autocomplete="off">' +
@@ -2011,7 +2022,14 @@
     if (file.size > 25 * 1024 * 1024) { toast('照片太大了（超过 25MB），请换一张再试', { type: 'error' }); return; }
     if (scanPreviewUrl) { try { URL.revokeObjectURL(scanPreviewUrl); } catch (e) {} scanPreviewUrl = ''; }
     try { scanPreviewUrl = URL.createObjectURL(file); } catch (e) { scanPreviewUrl = ''; }
-    scan = { file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: 1 };
+    var cloudScan = getScanMode() === 'cloud';
+    scan = {
+      file: file, rotation: 0, busy: true, result: null, error: '', confidence: 0, rawText: '', token: 1,
+      engine: '', passes: 0, aiError: '',
+      privacy: cloudScan
+        ? '照片会通过加密连接发给 DeepSeek 识别，只用于填写这张进货单；识别失败时会自动改用本机识别。'
+        : '照片只在这台设备上识别，不会上传到网上。'
+    };
     openScanSheet();
     runScanOcr();
   }
@@ -2030,8 +2048,14 @@
         '<p id="scanStatus">正在准备照片…</p>' +
       '</div>' +
       '<div class="scan-result" id="scanResult" hidden></div>' +
-      '<p class="field-hint scan-privacy">' + icon('shield') + ' 照片只在这台设备上识别，不会上传到网上。</p>' +
+      '<p class="field-hint scan-privacy" id="scanPrivacy">' + icon('shield') + '<span>' + esc(scan && scan.privacy ? scan.privacy : '') + '</span></p>' +
     '</div>';
+  }
+
+  function setScanPrivacy(text) {
+    if (scan) scan.privacy = text;
+    var el = $('#scanPrivacy span');
+    if (el) el.textContent = text;
   }
 
   function openScanSheet() {
@@ -2073,6 +2097,41 @@
     if (prog) prog.hidden = false;
   }
 
+  /** 把云端 AI 返回的结果整理成页面统一格式（防止字段超长 / 类型不对） */
+  function normalizeAiResult(raw) {
+    raw = raw || {};
+    var today = getToday();
+    var supplier = typeof raw.supplier === 'string' ? raw.supplier.trim().replace(/\s+/g, ' ').slice(0, 20) : '';
+    var date = (typeof raw.date === 'string' && S.isValidYMD(raw.date)) ? raw.date : today;
+    if (date > today) date = today;
+    var amount = Number(raw.amount);
+    amount = isFinite(amount) && amount > 0 && amount <= 99999999 ? S.round2(amount) : 0;
+    var items = [];
+    (Array.isArray(raw.items) ? raw.items : []).forEach(function (it) {
+      if (!it || typeof it !== 'object' || items.length >= 30) return;
+      var name = typeof it.name === 'string' ? it.name.trim().replace(/\s+/g, ' ').slice(0, 20) : '';
+      var qty = Number(it.qty), price = Number(it.price);
+      if (!name || !isFinite(qty) || qty <= 0 || qty > 99999) return;
+      if (!isFinite(price) || price < 0 || price > 99999999) price = 0;
+      var unit = typeof it.unit === 'string' ? it.unit.trim().slice(0, 4) : '';
+      items.push({ name: name, qty: S.round2(qty), unit: unit, price: S.round2(price) });
+    });
+    if (!(amount > 0) && items.length) {
+      var sum = S.purchaseItemsTotal(items);
+      if (sum > 0 && sum <= 99999999) amount = sum;
+    }
+    var paid = !!raw.paid;
+    return {
+      supplier: supplier,
+      date: date,
+      amount: amount,
+      paid: paid,
+      payDate: paid ? today : '',
+      note: typeof raw.note === 'string' ? raw.note.trim().replace(/\s+/g, ' ').slice(0, 60) : '',
+      items: items
+    };
+  }
+
   function runScanOcr() {
     if (!scan) return;
     if (!window.SMOCR) {
@@ -2085,9 +2144,61 @@
     scan.busy = true;
     scan.error = '';
     scan.result = null;
+    scan.passes = 0;
+    scan.engine = '';
+    scan.aiError = '';
     var token = scan.token;
     updateScanTools();
     resetScanResultArea();
+    var cloud = window.SMCloud;
+    var cloudReady = !!(cloud && cloud.isConfigured && cloud.isConfigured() && typeof cloud.recognizeReceipt === 'function');
+    if (getScanMode() === 'cloud' && cloudReady) runCloudScan(token);
+    else runLocalOcr(token);
+  }
+
+  /** 云端 AI（DeepSeek）识别；失败自动退回本机识别 */
+  function runCloudScan(token) {
+    if (!scan || scan.token !== token) return;
+    setScanPrivacy('照片会通过加密连接发给 DeepSeek 识别，只用于填写这张进货单；识别失败时会自动改用本机识别。');
+    setScanProgress('正在准备货单照片…', 0.08, true);
+    var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
+    SMOCR.prepareCloudImage(scan.file, scan.rotation).then(function (prep) {
+      if (!prep || !scan || scan.token !== token) return null;
+      showScanCanvas(prep.preview);
+      setScanProgress('正在用 AI 高精度识别货单…一般几秒出结果，请稍等', 0.25, true);
+      return SMCloud.recognizeReceipt(prep.dataUrl, { today: getToday(), suppliers: names });
+    }).then(function (out) {
+      if (out === null || !scan || scan.token !== token) return;
+      var result = normalizeAiResult(out && out.result);
+      if (!result.supplier && !(result.amount > 0) && !(result.items && result.items.length)) {
+        throw new Error('AI 没有认出货单内容');
+      }
+      scan.busy = false;
+      scan.engine = 'cloud';
+      scan.aiModel = (out && out.model) || 'deepseek-flash';
+      scan.confidence = 92;
+      scan.rawText = '';
+      scan.result = result;
+      scan.passes = 0;
+      renderScanResult();
+      updateScanTools();
+    }).catch(function (err) {
+      if (!scan || scan.token !== token) return;
+      // 云端不可用（断网 / 余额不足 / 超时等）→ 自动改用本机识字，保证还能用
+      scan.aiError = (err && err.message) || 'AI 识别暂时不可用';
+      toast('AI 识别没成功（' + scan.aiError + '），已自动改用本机识别', { duration: 4500 });
+      setScanPrivacy('AI 识别暂时不可用，已自动改用本机识别；照片只在这台设备上处理，不会上传。');
+      setScanProgress('AI 识别暂时不可用，已自动改用本机识别…', 0.1, true);
+      runLocalOcr(token);
+    });
+  }
+
+  /** 本机识字（Tesseract 多遍增强，照片不上传） */
+  function runLocalOcr(token) {
+    if (!scan || scan.token !== token) return;
+    setScanPrivacy('照片只在这台设备上识别，不会上传到网上。');
+    scan.busy = true;
+    scan.error = '';
     setScanProgress('正在处理照片…', 0.04, true);
 
     var names = S.supplierProfiles(state, getToday()).map(function (s) { return s.name; });
@@ -2121,6 +2232,7 @@
     }).then(function (out) {
       if (!out || !scan || scan.token !== token) return;
       scan.busy = false;
+      scan.engine = 'local';
       scan.confidence = out.confidence || 0;
       scan.rawText = out.rawText || '';
       scan.result = out.result;
@@ -2149,21 +2261,28 @@
     var prog = $('#scanProgress');
     if (prog) prog.hidden = true;
     var r = scan.result;
+    var isCloud = scan.engine === 'cloud';
     var textLen = String(scan.rawText || '').replace(/\s+/g, '').length;
     var itemsSum = S.purchaseItemsTotal(r.items || []);
     var mismatch = !!(r.items && r.items.length && r.amount > 0 && Math.abs(itemsSum - r.amount) > 0.5);
-    var weak = !r.supplier || !r.amount || textLen < 10 || scan.confidence < 45 || mismatch;
+    var weak = isCloud
+      ? (!r.supplier || !r.amount || mismatch)
+      : (!r.supplier || !r.amount || textLen < 10 || scan.confidence < 45 || mismatch);
     var itemsSummary = S.purchaseItemsSummary(r.items || []);
     var warnText = '';
     if (mismatch) {
       warnText = '货品明细加起来是 ' + S.fmtMoney(itemsSum) + '，和货单总金额 ' + S.fmtMoney(r.amount) + ' 对不上，可能漏认了某一行货，请对照货单补上或核对单价。';
     } else if (weak) {
-      warnText = '照片有点模糊，或者有些字没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍；也可以把货单拍正、拍近一点再试一次。';
+      warnText = isCloud
+        ? '有些信息没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍；也可以换一张更清楚的照片重新识别。'
+        : '照片有点模糊，或者有些字没认出来。下面写着“待填”的地方请手动补上，再对照货单核对一遍；也可以把货单拍正、拍近一点再试一次。';
     }
     box.hidden = false;
     box.innerHTML =
       '<div class="scan-head">' + icon('check') + '<b>认出来了，请核对一下</b>' +
-        (scan.passes > 1 ? '<span class="scan-pass-tag">自动换方式认了 ' + scan.passes + ' 遍</span>' : '') + '</div>' +
+        (isCloud
+          ? '<span class="scan-pass-tag">AI 识别 · DeepSeek</span>'
+          : (scan.passes > 1 ? '<span class="scan-pass-tag">自动换方式认了 ' + scan.passes + ' 遍</span>' : '')) + '</div>' +
       (warnText ? '<div class="scan-warn">' + icon('info') + '<span>' + esc(warnText) + '</span></div>' : '') +
       '<dl class="scan-list">' +
         '<div><dt>供应商</dt><dd>' + (r.supplier ? esc(r.supplier) : '<em>没认出来，待填</em>') + '</dd></div>' +
@@ -2173,7 +2292,7 @@
         '<div><dt>付款情况</dt><dd>' + (r.paid ? '货单上写着已付款' : '未付款（没付会自动记进应付货款）') + '</dd></div>' +
       '</dl>' +
       '<button type="button" class="btn btn-primary btn-lg scan-apply" data-action="scan-apply">' + icon('arrow-right') + ' 用这些信息填进货单</button>' +
-      '<details class="scan-raw"><summary>看看识别到的原始文字</summary><pre>' + esc(String(scan.rawText || '').trim() || '（没有识别到文字）') + '</pre></details>';
+      (isCloud ? '' : '<details class="scan-raw"><summary>看看识别到的原始文字</summary><pre>' + esc(String(scan.rawText || '').trim() || '（没有识别到文字）') + '</pre></details>');
   }
 
   function renderScanError() {
@@ -2209,7 +2328,8 @@
     closeSheet(true);
     openPurchaseSheet(null, '', {
       supplier: r.supplier, amount: r.amount, date: r.date,
-      paid: r.paid, payDate: r.payDate, note: r.note, items: r.items || [], scanned: true
+      paid: r.paid, payDate: r.payDate, note: r.note, items: r.items || [], scanned: true,
+      keepNote: scan.engine === 'cloud'
     });
   }
 
@@ -2285,6 +2405,19 @@
       '</section>';
     }
 
+    var scanMode = getScanMode();
+    var scanModeCard = '<section class="card">' +
+      '<div class="card-head"><div><h3 class="card-title">货单照片识别</h3><p class="card-desc">拍供应商货单时用哪种方式认字，随时可切换</p></div></div>' +
+      '<div class="choice-row" id="scanModeChoice" role="group" aria-label="货单识别方式">' +
+        '<button type="button" class="choice' + (scanMode !== 'local' ? ' on' : '') + '" data-action="scan-mode" data-mode="cloud">AI 高精度（推荐）</button>' +
+        '<button type="button" class="choice' + (scanMode === 'local' ? ' on' : '') + '" data-action="scan-mode" data-mode="local">仅本机识别</button>' +
+      '</div>' +
+      '<p class="field-hint" style="margin-top:10px">' + (scanMode === 'local'
+        ? '仅本机识别：照片不上传，用手机/电脑自己认字（第一次要下载约 12MB 识字模型）；手写、反光或字小的货单容易认不全。'
+        : 'AI 高精度：把货单照片发给 DeepSeek 识别，供应商、每种货的数量/单价、金额认得更准，一般几秒出结果，一次约几厘钱；识别不了时会自动改用本机识别。') +
+      '</p>' +
+    '</section>';
+
     var moduleCard = '<section class="card">' +
       '<div class="card-head"><div><h3 class="card-title">客户与供应商</h3><p class="card-desc">客户欠款、供应商货款，都能单独管理</p></div></div>' +
       '<div class="backup-grid module-grid">' +
@@ -2331,10 +2464,10 @@
     return '<div class="page">' +
       '<div class="page-head"><div><h1 class="page-title">更多设置</h1><p class="page-sub">' + (isTestAcct ? '当前：测试账号（只存本机，不同步云端）' : '店名、备份和使用帮助都在这里') + '</p></div></div>' +
       '<div class="more-grid">' +
-        '<div class="more-col">' + accountCard + shopCard + cloudCard + moduleCard + backupCard + '</div>' +
+        '<div class="more-col">' + accountCard + shopCard + cloudCard + scanModeCard + moduleCard + backupCard + '</div>' +
         '<div class="more-col">' + helpCard + dangerCard + '</div>' +
       '</div>' +
-      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.5' +
+      '<p class="about-line">我家超市账本 · ' + (isTestAcct ? '测试账号（只存本机）' : '家庭账号 · 自动保存并云端同步') + ' · 不用联网也能记 · v1.6' +
         (!isDemo ? '<br><button type="button" class="about-demo" data-action="open-demo">看看示例账本（不会动自己的数据）</button>' : '') +
       '</p>' +
     '</div>';
@@ -3139,6 +3272,13 @@
       case 'go-customers': navigate('customers'); break;
       case 'go-suppliers': navigate('suppliers'); break;
       case 'switch-account': switchAccount(el.getAttribute('data-account')); break;
+      case 'scan-mode': {
+        var sm = el.getAttribute('data-mode') === 'local' ? 'local' : 'cloud';
+        setScanMode(sm);
+        renderPage();
+        toast(sm === 'local' ? '货单识别已切换为：仅本机识别（照片不上传）' : '货单识别已切换为：AI 高精度（DeepSeek）');
+        break;
+      }
       case 'add-customer': openCustomerSheet(); break;
       case 'add-supplier': openSupplierSheet(); break;
       case 'add-purchase': openPurchaseSheet(); break;

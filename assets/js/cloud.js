@@ -24,6 +24,8 @@
       getAccountEmail: function () { return ''; },
       init: noop, markDirty: noop, syncNow: noop, autoSignIn: function () { return Promise.resolve(false); },
       suspend: noop, resume: noop, isSuspended: function () { return false; },
+      getAccessToken: function () { return Promise.reject(new Error('未配置云端')); },
+      recognizeReceipt: function () { return Promise.reject(new Error('未配置云端')); },
       getStatus: function () { return { state: 'local', message: reason || '未配置云端' }; },
       statusText: function () { return reason || '未配置云端'; },
       statusClass: function () { return 'warn'; },
@@ -456,6 +458,53 @@
     },
 
     isSuspended: function () { return !ctx.enabled; },
+
+    /**
+     * 取当前登录令牌（用于调用云端 AI 识别函数）。
+     * 没登录时用家庭固定账号静默登录一次拿令牌；只做身份校验，不触发账本同步（测试账号也不受影响）。
+     */
+    getAccessToken: function () {
+      return client.auth.getSession().then(function (res) {
+        var session = res && res.data && res.data.session;
+        if (session && session.access_token) return session.access_token;
+        return client.auth.signInWithPassword({ email: cfg.account, password: cfg.password }).then(function (r2) {
+          if (r2 && r2.error) throw new Error('登录状态不可用');
+          return r2.data && r2.data.session ? r2.data.session.access_token : '';
+        });
+      }).then(function (token) {
+        if (!token) throw new Error('登录状态不可用');
+        return token;
+      });
+    },
+
+    /** 调用云端 AI（DeepSeek）识别货单照片；image 为 data:image/jpeg;base64,... 的 data URL */
+    recognizeReceipt: function (image, opts) {
+      opts = opts || {};
+      return api.getAccessToken().then(function (token) {
+        return global.fetch(cfg.url.replace(/\/+$/, '') + '/functions/v1/vision-receipt', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: cfg.key,
+            Authorization: 'Bearer ' + token
+          },
+          body: JSON.stringify({
+            image: image,
+            today: opts.today || '',
+            suppliers: opts.suppliers || []
+          })
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok) {
+              var err = new Error((data && data.message) || 'AI 识别失败');
+              err.code = (data && data.error) || ('http_' + res.status);
+              throw err;
+            }
+            return data;
+          });
+        });
+      });
+    },
 
     markDirty: markDirty,
 
